@@ -231,7 +231,9 @@ public static class ReadModelQueryGenerator
         b.AppendLine("                return refused;");
         b.AppendLine($"            var outcome = await QueryAsync(request, terms.Terms, store{piiArgs}, resolveOwnRole{subjectArg}, ct);");
         b.AppendLine("            return outcome.Refusal ?? Results.Ok(outcome.Rows);");
-        b.AppendLine("        });");
+        // schema 6.3.0: a public read model is read by anyone, so its routes say so, and a host's
+        // RequireAuthorization() chained on them does not close them
+        b.AppendLine(readModel.Public ? "        }).AllowAnonymous();" : "        });");
         b.AppendLine("    }");
         b.AppendLine();
         // Live view: the same query, kept current for one viewer. Same hooks, so a host wires both routes alike, and
@@ -242,7 +244,7 @@ public static class ReadModelQueryGenerator
         b.AppendLine($"    public static RouteHandlerBuilder Map{typeName}LiveRoute(this IEndpointRouteBuilder endpoints, string prefix = \"/api/query\", {hooks})");
         b.AppendLine("    {");
         b.AppendLine($"        return endpoints.MapGet($\"{{prefix}}/{readModel.Collection}/live\", (HttpContext http, IReadModelStore store, IReadModelChangeFeed feed{piiParams}) =>");
-        b.AppendLine($"            LiveView.StreamAsync(http, feed, LiveTables, ct => QueryAsync(http.Request, QueryTerms.FromQuery(http.Request.Query), store{piiArgs}, resolveOwnRole{subjectArg}, ct)));");
+        b.AppendLine($"            LiveView.StreamAsync(http, feed, LiveTables, ct => QueryAsync(http.Request, QueryTerms.FromQuery(http.Request.Query), store{piiArgs}, resolveOwnRole{subjectArg}, ct))){(readModel.Public ? ".AllowAnonymous()" : "")};");
         b.AppendLine("    }");
         b.AppendLine();
         b.AppendLine("    /// <summary>One run of this read model's query for the caller of <paramref name=\"request\"/>, with <paramref name=\"terms\"/>");

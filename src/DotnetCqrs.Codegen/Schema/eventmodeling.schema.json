@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.2.1"
+      "default": "6.3.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -695,9 +695,15 @@
         },
         "requiredRole": { "$ref": "#/$defs/roleRequirement" },
         "selfAccess": { "$ref": "#/$defs/readModelSelfAccess" },
+        "public": {
+          "description": "6.3.0: anyone may read every row, signed in or not (a page's public results, say). Said explicitly, never assumed: a read model that says nothing about access is left to the generator's default for the signed-in. Not with requiredRole or selfAccess, which narrow who may read. Nothing personal belongs in such a read model.",
+          "type": "boolean"
+        },
         "partitioned": { "type": "boolean", "default": true }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": { "properties": { "public": { "const": true } }, "required": ["public"] },
+      "then": { "not": { "anyOf": [ { "required": ["requiredRole"] }, { "required": ["selfAccess"] } ] } }
     },
 
     "readModelSelfAccess": {

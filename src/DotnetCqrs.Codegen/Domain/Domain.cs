@@ -309,6 +309,12 @@ public sealed class ReadModel
     /// own rows. See <see cref="Generation.ReadAccess"/> for the rule.</summary>
     public ReadModelSelfAccess? SelfAccess { get; init; }
 
+    /// <summary><c>readModel.public</c> (schema 6.3.0): anyone, signed in or not, reads every row. The
+    /// generated query and live routes are marked <c>AllowAnonymous</c>, so a host's
+    /// <c>RequireAuthorization()</c> does not close them. The mapper refuses it with an access rule or
+    /// personal data.</summary>
+    public bool Public { get; init; }
+
     /// <summary>Whether this read model declares any access rule beyond
     /// <see cref="RequiredRole"/>: <see cref="SelfAccess"/> or a scope with
     /// <see cref="ReadModelScope.GrantsAccess"/> (schema 3.8.0).</summary>

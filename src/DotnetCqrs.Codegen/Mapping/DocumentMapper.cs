@@ -1133,6 +1133,7 @@ public sealed class DocumentMapper
                 SelfAccess = rm.SelfAccess is { } selfAccess
                     ? new Domain.ReadModelSelfAccess(Names.SanitizeName(selfAccess.SubjectField), selfAccess.Param)
                     : null,
+                Public = PublicOf(id, rm),
             };
             readModel.Fields.AddRange(BuildFields($"read model \"{id}\"", rm.Fields ?? [], defaultRowKeyField: key));
             readModel.On.AddRange(onEventIds.Select(EventTypeName));
@@ -1421,6 +1422,24 @@ public sealed class DocumentMapper
             if (FieldTypeFolding.Fold(field) is not ("number" or "decimal"))
                 _report.Error($"{owner}: field \"{field.Name}\" declares sumOfItems, so it must be a number");
         }
+    }
+
+    /// <summary><c>readModel.public</c> (schema 6.3.0), refusing what would open more than the document meant:
+    /// a public read model that also narrows who may read it, or that holds personal data.</summary>
+    private bool PublicOf(string id, ReadModelDef rm)
+    {
+        if (rm.Public != true) return false;
+        if (rm.RequiredRole is { Count: > 0 } || rm.SelfAccess is not null)
+        {
+            _report.Error($"read model \"{id}\": public cannot be combined with requiredRole or selfAccess");
+            return false;
+        }
+        if ((rm.Fields ?? []).FirstOrDefault(f => f.Pii == true) is { } personal)
+        {
+            _report.Error($"read model \"{id}\": public, but field \"{personal.Name}\" is personal data: a public read model may hold none");
+            return false;
+        }
+        return true;
     }
 
     private void CheckReadModelPii(string id, ReadModelDef rm, IReadOnlyCollection<string> seedEventIds, string key)
