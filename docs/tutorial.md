@@ -216,6 +216,16 @@ other stub. The generator's job stopped at "this compiles and the wiring is
 correct"; the mapping from a real command to a real event's fields is
 domain knowledge only you have.
 
+The document can say part of that mapping itself (schema 6.4.0). A value the
+stream already holds, or a command field under another name, is an outcome's
+`set` copy: `{"state": "label"}` puts the aggregate's `label`, as folded
+before the command, on the event, and `{"command": "carrier"}` puts the
+command's `carrier` there under the event's own name for it. The generated
+decider copies it; the mapper refuses a copy of a field that does not exist,
+of another type than the event field (a `number` is not a `decimal`), or of
+personal data at either end. A state field no event has set copies as null.
+Copies only: anything computed is still yours.
+
 The same caveat applies to generated projections — a read-model column
 only gets populated if some event literally carries that JSON key. See
 `samples/OrderFulfillmentGenerated/OrderSummaryProjection.cs` for a

@@ -201,6 +201,7 @@ internal static class DeciderGenerator
 
         AppendOutcomeHooks(b, aggregate, domain);
         if (domain.Commands.Any(c => c.Refusals.Count > 0 || c.Outcomes.Any(o => o.When is not null))) AppendRefusalHelpers(b);
+        if (CopiesCommandFields(domain)) AppendCommandCopyHelper(b);
         if (hasPii) AppendPiiProtector(b, aggregate, fields, piiEvents);
 
         b.AppendLine("}");
@@ -276,7 +277,7 @@ internal static class DeciderGenerator
         if (@event.Fields.Count == 0) return $"new NewEvent({type}, \"{{}}\")";
         var payload = $"JsonSerializer.Deserialize<{GenerationSupport.ExportName(@event.Name)}Payload>(cmd.Payload, JsonOptions)!";
         if (set is { Count: > 0 })
-            payload = $"({payload} with {{ {string.Join(", ", set.Select(v => $"{GenerationSupport.ExportName(v.Key)} = {SetLiteral(v.Value, @event.Fields.First(f => f.Name == v.Key).Type)}"))} }})";
+            payload = $"({payload} with {{ {string.Join(", ", set.Select(v => $"{GenerationSupport.ExportName(v.Key)} = {SetValue(v.Value, @event.Fields.First(f => f.Name == v.Key).Type)}"))} }})";
         return @event.Fields.Any(f => f.Pii)
             ? $"NewEvent.Of({type}, {payload})"
             : $"new NewEvent({type}, JsonSerializer.Serialize({payload}, JsonOptions))";
@@ -295,6 +296,32 @@ internal static class DeciderGenerator
 
     private static string RepeatedHookName(Domain.Command command, int index, string eventName) =>
         $"{command.Name}Outcome{index}{eventName}";
+
+    /// <summary>A set value as C#: a literal, or (schema 6.4.0) a copy of the state's field as folded
+    /// before the command, or of the command's field, read as the event field's type.</summary>
+    private static string SetValue(object? value, string fieldType) => value switch
+    {
+        Domain.SetCopy { Side: Domain.RefusalSide.State } copy => $"state.{GenerationSupport.ExportName(copy.Field)}",
+        Domain.SetCopy copy => $"CommandCopy<{GenerationSupport.CSharpType(fieldType)}?>(cmd.Payload, {StringLiteral(copy.Field)})",
+        _ => SetLiteral(value, fieldType),
+    };
+
+    private static bool CopiesCommandFields(Domain.Domain domain) => domain.Commands
+        .SelectMany(c => c.Outcomes).SelectMany(o => o.Set.Values).SelectMany(v => v.Values)
+        .Any(v => v is Domain.SetCopy { Side: Domain.RefusalSide.Command });
+
+    private static void AppendCommandCopyHelper(StringBuilder b)
+    {
+        b.AppendLine();
+        b.AppendLine("    // set copies a command field (schema 6.4.0): read from the raw payload, as the event's type;");
+        b.AppendLine("    // a missing or null value is null.");
+        b.AppendLine("    private static T? CommandCopy<T>(string payload, string name)");
+        b.AppendLine("    {");
+        b.AppendLine("        using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(payload) ? \"{}\" : payload);");
+        b.AppendLine("        return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(name, out var value)");
+        b.AppendLine("            && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ? value.Deserialize<T>(JsonOptions) : default;");
+        b.AppendLine("    }");
+    }
 
     private static string SetLiteral(object? value, string fieldType) => value switch
     {

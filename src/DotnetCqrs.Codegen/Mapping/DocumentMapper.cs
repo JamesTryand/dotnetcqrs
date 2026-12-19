@@ -639,6 +639,22 @@ public sealed class DocumentMapper
                         _report.Error($"{where}: set names field \"{fieldName}\", which event \"{eventId}\" does not carry");
                         continue;
                     }
+                    if (value.ValueKind == JsonValueKind.Object)
+                    {
+                        // schema 6.4.0: a copy of a state or command field; that it exists, with this
+                        // field's type, is checked with the refusals' fields (CheckRefusals)
+                        var state = value.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+                        var fromCommand = value.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+                        if (field.Pii)
+                            _report.Error($"{where}: set copies into pii field \"{fieldName}\" of event \"{eventId}\"; a model never holds personal data");
+                        else if ((state is null) == (fromCommand is null) || value.EnumerateObject().Count() != 1)
+                            _report.Error($"{where}: set gives field \"{fieldName}\" of event \"{eventId}\" {value.GetRawText()}; a copy names exactly one of state and command");
+                        else
+                            fields[name] = state is not null
+                                ? new Domain.SetCopy(Domain.RefusalSide.State, Names.SanitizeName(state))
+                                : new Domain.SetCopy(Domain.RefusalSide.Command, Names.SanitizeName(fromCommand!));
+                        continue;
+                    }
                     object? literal = value.ValueKind switch
                     {
                         JsonValueKind.String => value.GetString(),
@@ -824,6 +840,22 @@ public sealed class DocumentMapper
                         }
                     }
                 }
+
+                // Schema 6.4.0: a set copy names a field that exists, of the event field's own type, and
+                // neither end is personal data (a pii target was refused when the outcome was built).
+                for (var i = 0; i < command.Outcomes.Count; i++)
+                    foreach (var (eventName, values) in command.Outcomes[i].Set)
+                        foreach (var (fieldName, value) in values)
+                        {
+                            if (value is not Domain.SetCopy copy) continue;
+                            var where = $"outcome {i} set {eventName}.{fieldName}";
+                            if (Lookup(copy.Side, copy.Field, where) is not { } source) continue;
+                            var target = command.Events.First(e => e.Name == eventName).Fields.First(f => f.Name == fieldName);
+                            if (source.Pii)
+                                _report.Error($"{owner}: {where} copies pii field \"{copy.Field}\"; a model never holds personal data");
+                            else if (source.Type != target.Type)
+                                _report.Error($"{owner}: {where} copies \"{copy.Field}\" ({source.Type}) into a {target.Type} field");
+                        }
             }
         }
     }

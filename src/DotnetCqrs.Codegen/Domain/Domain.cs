@@ -141,12 +141,18 @@ public sealed record ScopePolicy(
 /// condition in <c>All</c> holds.</summary>
 public sealed record Refusal(string Message, IReadOnlyList<RefusalCondition> All);
 
+/// <summary>Schema 6.4.0: a <c>set</c> value that copies <c>Field</c> (sanitized) of the aggregate's
+/// state as folded before the command, or of the command, onto the outcome's event. A state field
+/// no event has set copies as null. Copies only: no expressions.</summary>
+public sealed record SetCopy(RefusalSide Side, string Field);
+
 /// <summary>One alternative of a command's outcomes: the events it emits together, in order.
 /// <c>When</c> holds when any of its groups does, and a group when all its conditions do (they
 /// are refusal conditions, read the same way); null for the last alternative. <c>ByHand</c>: the
 /// condition is hand-written (<c>when: "hand"</c>), so the generator emits a hook for it.
 /// <c>Set</c> is event type name, then field name, then a literal (<c>string</c>, <c>double</c>
-/// or <c>bool</c>) the alternative fixes on that event. <c>Repeated</c> (schema 3.13.0): the
+/// or <c>bool</c>) the alternative fixes on that event, or (schema 6.4.0) a <see cref="SetCopy"/>.
+/// <c>Repeated</c> (schema 3.13.0): the
 /// event type names that occur zero or more times, one per item, which a hook returns.</summary>
 public sealed record Outcome(
     IReadOnlyList<string> EventNames,

@@ -1149,16 +1149,35 @@
           ]
         },
         "set": {
-          "description": "Values this alternative fixes on its events, by event id then field name. Other fields are filled as for any event.",
+          "description": "Values this alternative fixes on its events, by event id then field name: a literal, or (6.4.0) a field of the aggregate's own state or of the command (outcomeValue). Other fields are filled as for any event.",
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/id" },
           "additionalProperties": {
             "type": "object",
-            "additionalProperties": { "type": ["string", "number", "boolean"] }
+            "additionalProperties": { "$ref": "#/$defs/outcomeValue" }
           }
         }
       },
       "additionalProperties": false
+    },
+
+    "outcomeValue": {
+      "description": "6.4.0: what an alternative's set puts in an event field: a literal, or the value of a field of the aggregate's own state as folded before the command ({\"state\": name}) or of the command ({\"command\": name}), so an event can carry what the aggregate already holds, or a command field under another name. A state field no event has set leaves the event field unset. Copies only: no expressions.",
+      "oneOf": [
+        { "type": ["string", "number", "boolean"] },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "minLength": 1 },
+            "command": { "type": "string", "minLength": 1 }
+          },
+          "oneOf": [
+            { "required": ["state"], "not": { "required": ["command"] } },
+            { "required": ["command"], "not": { "required": ["state"] } }
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
 
     "outcomeCondition": {

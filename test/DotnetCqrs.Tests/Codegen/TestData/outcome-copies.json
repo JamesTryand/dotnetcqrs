@@ -1,0 +1,285 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.4.0",
+  "id": "parcel",
+  "name": "Parcel",
+  "description": "6.4.0: an event carries a value the aggregate already holds (the label, recorded when the parcel was opened), and a command field under another name (the carrier as shippedBy).",
+  "swimlanes": [
+    {
+      "id": "desk",
+      "name": "Desk",
+      "kind": "team"
+    }
+  ],
+  "chapters": {
+    "main": {
+      "name": "Main",
+      "description": "A parcel is opened, then shipped."
+    }
+  },
+  "events": {
+    "parcel-opened": {
+      "name": "Parcel Opened",
+      "swimlaneId": "desk",
+      "aggregate": "parcel",
+      "fields": [
+        {
+          "name": "parcelId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        }
+      ]
+    },
+    "parcel-shipped": {
+      "name": "Parcel Shipped",
+      "swimlaneId": "desk",
+      "aggregate": "parcel",
+      "fields": [
+        {
+          "name": "parcelId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "description": "the label recorded when the parcel was opened: copied from the state"
+        },
+        {
+          "name": "shippedBy",
+          "type": "string",
+          "description": "the command's carrier, under the name the event gives it"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-parcel": {
+      "name": "Open Parcel",
+      "aggregate": "parcel",
+      "reason": "Someone hands in a parcel to send.",
+      "fields": [
+        {
+          "name": "parcelId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "ship-parcel": {
+      "name": "Ship Parcel",
+      "aggregate": "parcel",
+      "reason": "A carrier collects it.",
+      "fields": [
+        {
+          "name": "parcelId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "carrier",
+          "type": "string"
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ],
+      "refuseWhen": [
+        {
+          "message": "this parcel is not open",
+          "all": [
+            {
+              "state": "status",
+              "notEquals": "open"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "screens": {
+    "desk": {
+      "name": "Desk"
+    }
+  },
+  "slices": [
+    {
+      "id": "open-parcel-slice",
+      "name": "Open Parcel",
+      "pattern": "stateChange",
+      "swimlaneId": "desk",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "desk",
+      "commandId": "open-parcel",
+      "eventIds": [
+        "parcel-opened"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "parcel-opened"
+          ],
+          "set": {
+            "parcel-opened": {
+              "status": "open"
+            }
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "opened",
+          "name": "A parcel handed in is open",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-parcel",
+            "data": {
+              "parcelId": "p1",
+              "label": "fragile"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "parcel-opened",
+                "data": {
+                  "parcelId": "p1",
+                  "label": "fragile",
+                  "status": "open"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ship-parcel-slice",
+      "name": "Ship Parcel",
+      "pattern": "stateChange",
+      "swimlaneId": "desk",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "desk",
+      "commandId": "ship-parcel",
+      "eventIds": [
+        "parcel-shipped"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "parcel-shipped"
+          ],
+          "set": {
+            "parcel-shipped": {
+              "status": "shipped",
+              "label": {
+                "state": "label"
+              },
+              "shippedBy": {
+                "command": "carrier"
+              }
+            }
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "shipped",
+          "name": "A shipped parcel carries the label it was opened with, and who shipped it",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "parcel-opened",
+              "data": {
+                "parcelId": "p1",
+                "label": "fragile",
+                "status": "open"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "ship-parcel",
+            "data": {
+              "parcelId": "p1",
+              "carrier": "c9"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "parcel-shipped",
+                "data": {
+                  "parcelId": "p1",
+                  "label": "fragile",
+                  "shippedBy": "c9",
+                  "status": "shipped"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "shipped-twice",
+          "name": "A shipped parcel is not shipped again",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "parcel-opened",
+              "data": {
+                "parcelId": "p1",
+                "label": "fragile",
+                "status": "open"
+              }
+            },
+            {
+              "eventId": "parcel-shipped",
+              "data": {
+                "parcelId": "p1",
+                "label": "fragile",
+                "shippedBy": "c9",
+                "status": "shipped"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "ship-parcel",
+            "data": {
+              "parcelId": "p1",
+              "carrier": "c9"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "error": {
+              "message": "this parcel is not open"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
