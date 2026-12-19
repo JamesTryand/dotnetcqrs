@@ -3,7 +3,7 @@
   "eventModelingSchemaVersion": "6.4.0",
   "id": "parcel",
   "name": "Parcel",
-  "description": "6.4.0: an event carries a value the aggregate already holds (the label, recorded when the parcel was opened), and a command field under another name (the carrier as shippedBy).",
+  "description": "6.4.0: an event carries a value the aggregate already holds (the label, recorded when the parcel was opened), and a command field under another name (the carrier as shippedBy). 6.4.1: a copy of a field never set leaves the event's field unset, which a scenario says with null (shipped-unlabelled).",
   "swimlanes": [
     {
       "id": "desk",
@@ -236,6 +236,40 @@
                   "parcelId": "p1",
                   "label": "fragile",
                   "shippedBy": "c9",
+                  "status": "shipped"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "shipped-unlabelled",
+          "name": "A parcel opened with no label ships with none: a copy of a field never set, or of a command field not given, is unset",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "parcel-opened",
+              "data": {
+                "parcelId": "p2",
+                "status": "open"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "ship-parcel",
+            "data": {
+              "parcelId": "p2"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "parcel-shipped",
+                "data": {
+                  "parcelId": "p2",
+                  "label": null,
+                  "shippedBy": null,
                   "status": "shipped"
                 }
               }

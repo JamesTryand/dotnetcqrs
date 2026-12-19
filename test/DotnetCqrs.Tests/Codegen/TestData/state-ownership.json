@@ -45,7 +45,7 @@
       "aggregate": "loanRequest",
       "fields": [
         { "name": "loanRequestId", "type": "string" },
-        { "name": "approvedBy", "type": "string" }
+        { "name": "approvedBy", "type": "string", "description": "who approved: a host stamps the command's actor, which no rule here can say, so no scenario names its value" }
       ]
     }
   },
@@ -205,7 +205,7 @@
             { "eventId": "volunteer-joined-branch", "data": { "enrolmentId": "b1:v1", "branchId": "b1", "volunteerId": "v1" } }
           ],
           "when": { "commandId": "approve-loan-request", "data": {}, "actor": "v1" },
-          "then": { "events": [{ "eventId": "loan-request-approved", "data": { "approvedBy": "v1" } }] }
+          "then": { "events": [{ "eventId": "loan-request-approved" }] }
         },
         {
           "id": "volunteer-at-another-branch-is-refused", "name": "A volunteer at another branch is refused: they are not a member of the request's branch", "kind": "error",
@@ -223,7 +223,7 @@
             { "eventId": "volunteer-joined-branch", "data": { "enrolmentId": "b1:v1", "branchId": "b1", "volunteerId": "v1" } }
           ],
           "when": { "commandId": "approve-loan-request", "data": {}, "actor": "c1", "role": "coordinator" },
-          "then": { "events": [{ "eventId": "loan-request-approved", "data": { "approvedBy": "c1" } }] }
+          "then": { "events": [{ "eventId": "loan-request-approved" }] }
         }
       ]
     }

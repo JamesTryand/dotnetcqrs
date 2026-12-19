@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.4.0"
+      "default": "6.4.1"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -898,7 +898,7 @@
       "required": ["eventId"],
       "properties": {
         "eventId": { "$ref": "#/$defs/id" },
-        "data": { "type": "object" }
+        "data": { "type": "object", "description": "The event's fields in this example. In a scenario's then, each field named is what the event carries, null meaning the field is unset (6.4.1: left out, or null); a field not named is not stated." }
       },
       "additionalProperties": false
     },
