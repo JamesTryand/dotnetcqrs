@@ -16,6 +16,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DotnetCqrs.Codegen.Generation;
+using DotnetCqrs.Codegen.Verification;
 using DotnetCqrs.Deciders;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.Projections;
@@ -40,7 +41,9 @@ static async Task<ScenarioResultDto> RunCommandScenarioAsync(CommandScenarioInpu
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var registry = new DeciderRegistry(store);
-        RegisterDecider(registry, scenario.DeciderTypeName, scenario.Aggregate);
+        // one key service for the decider's protector and for reading what it sealed back
+        var kms = new DotnetCqrs.Crypto.InMemoryKmsClient();
+        RegisterDecider(registry, scenario.DeciderTypeName, scenario.Aggregate, kms);
 
         if (scenario.Given.Count > 0)
         {
@@ -75,6 +78,19 @@ static async Task<ScenarioResultDto> RunCommandScenarioAsync(CommandScenarioInpu
             var want = scenario.ExpectedEventTypes;
             if (!got.SequenceEqual(want))
                 return Result(scenario, passed: false, $"expected [{string.Join(", ", want)}], got [{string.Join(", ", got)}]");
+
+            // Each field a scenario's event names must equal what the generated code wrote (a field named null:
+            // unset); a field it does not name is not compared. The same comparison a host's deciders get, so a
+            // scenario stating other data than the code records no longer passes on its event types alone
+            // (pocketcqrs v0.38.0 fails it too).
+            var expectedData = scenario.ExpectedEventData ?? [];
+            for (var i = 0; i < expectedData.Count && i < produced.Count; i++)
+            {
+                if (expectedData[i] is not { } expectedJson) continue;
+                var actual = await ScenarioValueMatch.RevealAsync(JsonNode.Parse(produced[i].Data), kms, CancellationToken.None);
+                if (ScenarioValueMatch.Mismatch(JsonNode.Parse(expectedJson), actual, "") is { } mismatch)
+                    return Result(scenario, passed: false, $"{produced[i].Type}: {mismatch}");
+            }
 
             // an empty then (schema 6.2.0) passes only here: accepted, and nothing recorded
             return Result(scenario, passed: true, got.Count == 0 ? "accepted, nothing recorded" : $"would append {string.Join(", ", got)}");
@@ -286,7 +302,7 @@ static async Task<string> SealPiiAsync(string data, Dictionary<string, string>? 
     return obj.ToJsonString();
 }
 
-static void RegisterDecider(DeciderRegistry registry, string typeName, string aggregate)
+static void RegisterDecider(DeciderRegistry registry, string typeName, string aggregate, DotnetCqrs.Crypto.IKmsClient kms)
 {
     var deciderType = Type.GetType(typeName) ?? throw new InvalidOperationException($"decider type not found: {typeName}");
     var createMethod = deciderType.GetMethod("Create", BindingFlags.Public | BindingFlags.Static)
@@ -313,7 +329,7 @@ static void RegisterDecider(DeciderRegistry registry, string typeName, string ag
     var protectorCtor = protectorType.GetConstructors().Single();
     var protectorArgs = protectorCtor.GetParameters()
         .Select(p => p.ParameterType == typeof(DotnetCqrs.Crypto.IKmsClient)
-            ? (object?)new DotnetCqrs.Crypto.InMemoryKmsClient()
+            ? (object?)kms
             : p.HasDefaultValue ? p.DefaultValue : null)
         .ToArray();
     var protector = protectorCtor.Invoke(protectorArgs)!;
@@ -684,7 +700,7 @@ record ViewGivenEventInput(string Type, string Data, string MainKey, Dictionary<
 record CommandScenarioInput(string SliceId, string ScenarioId, string Name, string Kind, string DeciderTypeName,
     string Aggregate, string StreamId, List<GivenEventInput> Given, string CommandName, string CommandPayload, List<string> ExpectedEventTypes,
     string? ExpectedErrorMessage = null, List<List<HandOutcomeEvent>>? HandOutcomes = null, string? Actor = null, string? At = null,
-    List<AuthorizationReadModelInput>? AuthorizationReadModels = null, string? Role = null);
+    List<AuthorizationReadModelInput>? AuthorizationReadModels = null, string? Role = null, List<string?>? ExpectedEventData = null);
 record AuthorizationReadModelInput(string ProjectionTypeName, string Aggregate, List<ViewGivenEventInput> Given);
 record HandOutcomeEvent(string Type, bool Repeated);
 record ViewScenarioInput(string SliceId, string ScenarioId, string Name, string ProjectionTypeName, string Aggregate,

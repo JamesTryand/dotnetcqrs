@@ -37,7 +37,7 @@
       ]
     },
     "order-shipped": { "name": "Order Shipped", "description": "The warehouse shipped an order.", "swimlaneId": "warehouse", "aggregate": "Order", "fields": [{ "name": "orderId", "type": "uuid", "idAttribute": true }] },
-    "shipment-notified": { "name": "Shipment Notified", "description": "The shipping partner was notified of a shipment.", "swimlaneId": "shipping-partner" }
+    "shipment-notified": { "name": "Shipment Notified", "description": "The shipping partner was notified of a shipment.", "swimlaneId": "shipping-partner", "fields": [{ "name": "orderId", "type": "uuid", "idAttribute": true }] }
   },
   "commands": {
     "place-order": {
@@ -98,7 +98,7 @@
           "kind": "stateChange",
           "given": [],
           "when": { "commandId": "place-order", "data": { "customerId": "cust-1", "items": [{ "sku": "WIDGET-1", "qty": 2 }] } },
-          "then": { "events": [{ "eventId": "order-placed", "data": { "orderId": "order-1", "customerId": "cust-1" } }] }
+          "then": { "events": [{ "eventId": "order-placed", "data": { "customerId": "cust-1" } }] }
         }
       ]
     },

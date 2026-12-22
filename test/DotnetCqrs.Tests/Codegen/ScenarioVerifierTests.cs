@@ -65,6 +65,41 @@ public class ScenarioVerifierTests
         Assert.True(notify.Passed, notify.Detail);
     }
 
+    // A view scenario's given events go on their own streams (the event's aggregate id field), as pocketcqrs v0.38.0
+    // puts them, not on the read model's own key: a read model keyed by stream that needs a rowKeyField fails, and with
+    // its rowKeyField the same document passes. Before, stream and row key were always equal here, so it passed.
+    [Fact(Timeout = VerifyTimeoutMs)]
+    public async Task A_view_scenarios_events_keep_their_own_stream()
+    {
+        var withRowKey = DocumentLoader.LoadFromFile(TestDataPath("grant-round.json"));
+        var passes = await ScenarioVerifier.VerifyAsync(withRowKey, DocumentMapper.Map(withRowKey, new MappingOptions()));
+        Assert.Equal(2, passes.Count);
+        Assert.All(passes, r => Assert.True(r.Passed, $"{r.ScenarioId}: {r.Detail}"));
+
+        var keyedByStream = DocumentLoader.LoadFromFile(TestDataPath("grant-round-keyed-by-stream.json"));
+        var fails = await ScenarioVerifier.VerifyAsync(keyedByStream, DocumentMapper.Map(keyedByStream, new MappingOptions()));
+        var twoAwards = fails.Single(r => r.ScenarioId == "two-awards");
+        Assert.False(twoAwards.Passed, "a read model keyed by stream must not pass two awards on one stream: " + twoAwards.Detail);
+        Assert.False(twoAwards.Skipped);
+    }
+
+    // A command scenario's event data is compared with what the generated code wrote, as a host's deciders' is: each
+    // field the scenario names must equal it, a field named null must be unset, and a field it does not name is not
+    // compared. Before, only the event types were compared, so other data passed (pocketcqrs v0.38.0 fails it).
+    [Fact(Timeout = VerifyTimeoutMs)]
+    public async Task A_command_scenario_naming_other_event_data_fails()
+    {
+        var doc = DocumentLoader.LoadFromFile(TestDataPath("grant-round-event-data.json"));
+        var results = await ScenarioVerifier.VerifyAsync(doc, DocumentMapper.Map(doc, new MappingOptions()));
+        var right = results.Single(r => r.ScenarioId == "data-right");
+        Assert.True(right.Passed, right.Detail);
+        var unset = results.Single(r => r.ScenarioId == "data-unset");
+        Assert.True(unset.Passed, unset.Detail);
+        var wrong = results.Single(r => r.ScenarioId == "data-wrong");
+        Assert.False(wrong.Passed);
+        Assert.Equal("GrantAwarded: recipientId expected \"bob\", got \"ann\"", wrong.Detail);
+    }
+
     [Fact(Timeout = VerifyTimeoutMs)]
     public async Task An_error_scenario_that_should_be_rejected_is_reported_as_passed()
     {

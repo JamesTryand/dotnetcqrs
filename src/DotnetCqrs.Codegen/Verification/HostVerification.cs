@@ -184,7 +184,7 @@ internal static class HostScenarioRunner
 /// subsets (fields the scenario doesn't mention aren't checked); lists match item by item and must
 /// be the same length; numbers compare by value; a date-only string matches the same date at
 /// midnight (the 2026-09-14T00:00:00Z form an API stores). A pii envelope is revealed first.</summary>
-internal static class ScenarioValueMatch
+public static class ScenarioValueMatch
 {
     public static async Task<JsonNode?> RevealAsync(JsonNode? node, IKmsClient kms, CancellationToken ct)
     {

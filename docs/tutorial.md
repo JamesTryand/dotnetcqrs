@@ -657,6 +657,17 @@ the document's own view scenario expects `"status": "placed"`, the verifier
 runs it against the real generated projection, and reports the mismatch
 instead of a passing test lying to you.
 
+What a command scenario's events carry is compared too (0.56.0): each field a
+`then` event names must equal what the generated decider wrote, a field named
+`null` must be unset (left out, or null), and a field it does not name is not
+compared, so a scenario stating data the code never writes fails ("OrderPlaced:
+orderId expected "order-1", got nothing"). Before 0.56.0 only a host's own
+deciders were compared so; the generated code was checked by event type alone.
+A view scenario's given events go on their own streams, the value of their
+aggregate's id field (0.56.0), so a read model keyed by stream that needs a
+`rowKeyField` fails its scenarios; before, each event's stream was the read
+model's own key, which hid that. pocketcqrs's verify does both since v0.38.0.
+
 Scenarios state personal data in plaintext. The verifier encrypts it on the
 way in and reveals it on the way out, using `InMemoryKmsClient`, so a view
 scenario is compared with what a caller would actually see. No facade is

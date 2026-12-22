@@ -319,8 +319,8 @@ public static class ScenarioVerifier
             .Select(g => new ViewGivenEventInput(
                 index.EventType.GetValueOrDefault(g.EventId, g.EventId),
                 g.Data?.GetRawText() ?? "{}",
-                rowsPerListItem ? StreamId(document, [g], sharedDefault) : RowKey(mainIdFieldName, g.Data, sharedDefault),
-                scopes.ToDictionary(s => s.ViaProjectionTypeName, s => RowKey(viaIdFieldNames.GetValueOrDefault(s.ViaProjectionTypeName), g.Data, sharedDefault)),
+                rowsPerListItem ? StreamId(document, [g], sharedDefault) : GivenStream(document, g, mainIdFieldName, sharedDefault),
+                scopes.ToDictionary(s => s.ViaProjectionTypeName, s => GivenStream(document, g, viaIdFieldNames.GetValueOrDefault(s.ViaProjectionTypeName), sharedDefault)),
                 index.EventPiiFields.GetValueOrDefault(index.EventType.GetValueOrDefault(g.EventId, g.EventId)) ?? EmptyPiiFields))
             .ToList();
 
@@ -381,6 +381,35 @@ public static class ScenarioVerifier
             if (!string.IsNullOrEmpty(str)) return str;
         }
         return fallback;
+    }
+
+    /// <summary>A view scenario's given event goes on its OWN stream: the value in its data of its aggregate's id field
+    /// (the field the event marks idAttribute, else one another event or a command of the same aggregate marks), as
+    /// pocketcqrs v0.38.0 does. A projection keyed by stream is then checked against the streams its events really
+    /// have, so a read model that needs a rowKeyField and lacks one fails. Before, the event's stream was the read
+    /// model's own key (<see cref="RowKey"/>), which made stream and row key always equal and hid that. Where the model
+    /// names no id field, or the data does not carry it, the read model's key stands in, as before.</summary>
+    private static string GivenStream(Document document, EventRef g, string? idFieldName, string fallback)
+    {
+        if (AggregateIdField(document, g.EventId) is { } field && RowKey(field, g.Data, "") is { Length: > 0 } stream)
+            return stream;
+        return RowKey(idFieldName, g.Data, fallback);
+    }
+
+    /// <summary>The field naming an event's stream: its own idAttribute field, else one an event or a command of the
+    /// same aggregate marks (an aggregate's later events often leave the mark off), each in id order.</summary>
+    private static string? AggregateIdField(Document document, string eventId)
+    {
+        if (document.Events is null || !document.Events.TryGetValue(eventId, out var ev)) return null;
+        if (ev.Fields?.FirstOrDefault(f => f.IdAttribute == true) is { } own) return own.Name;
+        if (string.IsNullOrEmpty(ev.Aggregate)) return null;
+        foreach (var (_, other) in document.Events.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            if (other.Aggregate == ev.Aggregate && other.Fields?.FirstOrDefault(f => f.IdAttribute == true) is { } marked)
+                return marked.Name;
+        foreach (var (_, command) in (document.Commands ?? new Dictionary<string, CommandDef>()).OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            if (command.Aggregate == ev.Aggregate && command.Fields?.FirstOrDefault(f => f.IdAttribute == true) is { } marked)
+                return marked.Name;
+        return null;
     }
 
     private static (List<GivenEventInput> Own, List<GivenEventInput> Foreign) SplitGiven(
