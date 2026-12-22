@@ -271,8 +271,11 @@ public class EdgesNatsTests
         using var doc = JsonDocument.Parse(stored[0]);
         var schema = JsonSchema.FromText(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Edges", "edgeMessage.schema.json")));
         Assert.True(schema.Evaluate(doc.RootElement).IsValid, Encoding.UTF8.GetString(stored[0]));
-        Assert.Equal(["id", "system", "event", "version", "data", "correlationId"],
+        Assert.Equal(["id", "system", "event", "version", "data", "correlationId", "sequence"],
             doc.RootElement.EnumerateObject().Select(p => p.Name));
+        // the source event's position in its own stream (coordinating document 0.4.0), never the store's
+        Assert.Equal(ev.Sequence, doc.RootElement.GetProperty("sequence").GetInt64());
+        Assert.Equal(1, ev.Sequence);
         Assert.Equal(["contactId", "siteId", "utmSource"], doc.RootElement.GetProperty("data").EnumerateObject().Select(p => p.Name));
         Assert.Equal(ev.Id, doc.RootElement.GetProperty("id").GetString());
         Assert.Equal("corr-1", doc.RootElement.GetProperty("correlationId").GetString());
@@ -368,6 +371,43 @@ public class EdgesNatsTests
         // an older version than the edges name is skipped (acknowledged), never held: nothing here will ever apply it
         Assert.Contains(log, l => l.Contains("message v1 ") && l.Contains("skipped"));
         Assert.DoesNotContain(log, l => l.Contains("held"));
+    }
+
+    // Coordinating document 0.4.0: an edge may derive a command field from the sender's position in its stream. A
+    // message without one (a sender older than 0.4.0) is never sent without it and never dropped: it is kept as a dead
+    // letter, as pocketcqrs-extensions' federation keeps it.
+    [SkippableFact]
+    public async Task A_message_without_the_sequence_its_edge_derives_is_kept_as_a_dead_letter()
+    {
+        Skip.If(Server is null, "DOTNETCQRS_NATS_SERVER is not set");
+        using var server = new NatsServer();
+        server.Start();
+        await using var nats = new NatsConnection(new NatsOpts { Url = server.Url });
+        var js = new NatsJSContext(nats);
+        await js.CreateOrUpdateStreamAsync(new StreamConfig(EdgesNats.StreamName("personal-data"), [EdgesNats.SubscribeSubject("personal-data")]));
+        async Task Send(string id, string json) =>
+            await js.PublishAsync(EdgesNats.PublishSubject("personal-data", "contact", id), Encoding.UTF8.GetBytes(json),
+                headers: new NatsHeaders { ["Nats-Msg-Id"] = id });
+
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var registry = new DeciderRegistry(store);
+        registry.Register("lead", LeadDecider());
+        var numbered = In with { Derived = new Dictionary<string, string> { ["capturedAt"] = global::DotnetCqrs.Edges.Edges.DerivedSequence } };
+        await Send("old", """{"id":"old","system":"personal-data","event":"contact-captured","version":2,"data":{"contactId":"c-old"}}""");
+        await Send("new", """{"id":"new","system":"personal-data","event":"contact-captured","version":2,"data":{"contactId":"c-new"},"sequence":3}""");
+
+        using var stop = new CancellationTokenSource();
+        var run = new EdgeIngest(js, "personal-data", [numbered], registry, store).RunAsync(stop.Token);
+        var lead = await EventuallyAsync(store, "lead", "c-new", 1);
+        await Task.Delay(1000); // the first message is handled by now
+        stop.Cancel();
+        await run;
+
+        Assert.Equal(3, (long?)JsonNode.Parse(lead[0].Data)!["capturedAt"]);
+        Assert.Empty(await store.LoadStreamAsync("lead", "c-old"));
+        var letter = Assert.Single(await store.ListDeadLettersAsync());
+        Assert.Contains("carries no sequence", letter.Error);
+        Assert.Contains("capturedAt", letter.Error);
     }
 
     // The receiving side's retry is what this catches (without it the ingest gives up while the carrier is down).
