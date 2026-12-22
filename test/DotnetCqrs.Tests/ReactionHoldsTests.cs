@@ -122,11 +122,10 @@ public class ReactionHoldsTests
         await PassAsync(engine);
         Assert.Empty(await store.ListDeadLettersAsync());
         Assert.Empty(b.Applied);
-        Assert.Equal(ConsumerState.Blocked, engine.Status().Single(s => s.Name == "reactor:b").State);
+        Assert.All(engine.Status(), s => Assert.Equal((ConsumerState.Current, 3L), (s.State, s.Checkpoint))); // neither stops
         clock.Now += TimeSpan.FromMinutes(30);
         a.Fail.Clear();
-        await PassAsync(engine);
-        await PassAsync(engine);
+        await PassAsync(engine); // one pass: b has no timer of its own
         Assert.Equal(["1:offering/s"], a.Applied);
         Assert.Equal(["2:offering/s"], b.Applied);
         Assert.Empty(await store.ListDeadLettersAsync());
@@ -150,9 +149,7 @@ public class ReactionHoldsTests
         Assert.Empty(await store.ListDeadLettersAsync());
         Assert.Empty(b.Applied);
         clock.Now += TimeSpan.FromMinutes(10);
-        await PassAsync(engine);
-        clock.Now += TimeSpan.FromMinutes(10);
-        await PassAsync(engine);
+        await PassAsync(engine); // one pass keeps both
         var letters = await store.ListDeadLettersAsync();
         Assert.Equal(["reactor:a", "reactor:b"], letters.Select(l => l.Consumer));
         Assert.Equal(1, letters[1].Attempts);

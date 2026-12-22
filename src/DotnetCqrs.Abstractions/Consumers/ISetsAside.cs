@@ -3,9 +3,10 @@ namespace DotnetCqrs.Consumers;
 /// <summary>
 /// A consumer whose event, when it keeps failing, may be kept as a dead letter so the events after it go on: a
 /// reactor, whose work is a command a person can send again once its cause is mended (the venture hub's QUESTIONS
-/// GM1, 2026-12-22). The engine retries the event with growing gaps for <see cref="ConsumerEngine.RetryFor"/>, then
-/// keeps it in <see cref="ConsumerEngine.DeadLetters"/>, says so, and moves the consumer's checkpoint past it; a
-/// failure that says it is permanent (<see cref="PermanentFailure.Is"/>, such as an erased data subject) is kept at
+/// GM1, 2026-12-22). Those of one engine run together, in the log's order, so two reactors' reactions to one stream
+/// never change places (GO1 (b)). A failing event is written to <see cref="ConsumerEngine.DeadLetters"/> as a retry and
+/// its consumer goes on; only later reactions to the streams it holds wait. It is retried with growing gaps for
+/// <see cref="ConsumerEngine.RetryFor"/>, then kept as a dead letter; a failure that says it is permanent (<see cref="PermanentFailure.Is"/>, such as an erased data subject) is kept at
 /// once. A projection never sets aside: a read model that skipped an event would be wrong for good.
 /// </summary>
 public interface ISetsAside

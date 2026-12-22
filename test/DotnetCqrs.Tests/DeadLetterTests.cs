@@ -67,6 +67,38 @@ public class DeadLetterTests
     }
 
     [Fact]
+    public async Task A_reaction_retry_is_kept_listed_and_turned_into_a_letter()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var appended = await store.AppendAsync("task", "t1", 0, [new NewEvent("TaskCreated", "{}"), new NewEvent("TaskCreated", "{}")]);
+        StreamRef s = new("offering", "s"), t = new("offering", "t");
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_123);
+        var (first, second) = (appended[0].Position, appended[1].Position);
+        await store.SaveReactionRetryAsync(new ReactionRetry(0, "reactor:a", first, "boom", 1, at, at.AddSeconds(1), false, [s, t, s]));
+        await store.SaveReactionRetryAsync(new ReactionRetry(0, "reactor:b", second, "waits", 0, null, null, true, [s]));
+        // The same consumer and event again: one entry, with what it holds now.
+        await store.SaveReactionRetryAsync(new ReactionRetry(0, "reactor:a", first, "boom again", 2, at, at.AddSeconds(3), false, [s]));
+
+        var retries = await store.ListReactionRetriesAsync();
+        Assert.Equal(2, retries.Count);
+        Assert.Equal(("reactor:a", first, "boom again", 2L, at, at.AddSeconds(3), false),
+            (retries[0].Consumer, retries[0].EventPosition, retries[0].Error, retries[0].Attempts, retries[0].First, retries[0].Next, retries[0].Waiting));
+        Assert.Equal([s], retries[0].Holds);
+        Assert.True(retries[1].Waiting);
+        Assert.Null(retries[1].First);
+        Assert.Equal(new RetriedBy("reactor:a", first), await store.RetryHoldingBeforeAsync(s, second));
+        Assert.Null(await store.RetryHoldingBeforeAsync(s, first));
+        Assert.Null(await store.RetryHoldingBeforeAsync(t, second));
+
+        var letter = await store.KeepReactionRetryAsync("reactor:a", appended[0], 3, "kept", [s]);
+        Assert.Null(await store.RetryHoldingBeforeAsync(s, second));
+        Assert.Equal(new HeldBy(letter, first), await store.HoldingBeforeAsync(s, second));
+        Assert.Equal(3, Assert.Single(await store.ListDeadLettersAsync()).Attempts);
+        await store.SettleReactionRetryAsync(Assert.Single(await store.ListReactionRetriesAsync()).Id);
+        Assert.Empty(await store.ListReactionRetriesAsync());
+    }
+
+    [Fact]
     public async Task A_letter_without_holds_holds_nothing()
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");

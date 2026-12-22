@@ -15,7 +15,7 @@ namespace DotnetCqrs.EventStore;
 /// <see cref="ConsumerEngine"/> needs — checkpoints normally live in the same
 /// store being polled.
 /// </summary>
-public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IDeadLetterHolds, IHeartbeatStore, IExtCallOutbox, IOutbox
+public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionRetries, IHeartbeatStore, IExtCallOutbox, IOutbox
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS events (
@@ -55,6 +55,26 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IDeadLette
             aggregate      TEXT NOT NULL,
             aggregate_id   TEXT NOT NULL,
             PRIMARY KEY (aggregate, aggregate_id, dead_letter_id)
+        );
+
+        -- Reactions being retried (IReactionRetries), each holding the streams it has not yet reached.
+        CREATE TABLE IF NOT EXISTS reaction_retries (
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            consumer  TEXT NOT NULL,
+            event_pos INTEGER NOT NULL,
+            error     TEXT NOT NULL,
+            attempts  INTEGER NOT NULL,
+            first_ms  INTEGER NOT NULL,
+            next_ms   INTEGER NOT NULL,
+            waiting   INTEGER NOT NULL,
+            settled   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_reaction_retries_open ON reaction_retries (consumer, event_pos) WHERE settled = 0;
+        CREATE TABLE IF NOT EXISTS reaction_retry_holds (
+            retry_id     INTEGER NOT NULL,
+            aggregate    TEXT NOT NULL,
+            aggregate_id TEXT NOT NULL,
+            PRIMARY KEY (aggregate, aggregate_id, retry_id)
         );
 
         -- The external caller's outbox: events waiting for ExtCallOutboxWorker, one per consumer and event.
@@ -487,6 +507,127 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IDeadLette
             command.Parameters.AddWithValue("$position", position);
             await using var reader = await command.ExecuteReaderAsync(ct);
             return await reader.ReadAsync(ct) ? new HeldBy(reader.GetInt64(0), reader.GetInt64(1)) : null;
+        }, ct);
+    }
+
+    // ---- reactions being retried (IReactionRetries) ----
+
+    private static async Task<object?> RunAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken ct,
+        params (string Name, object Value)[] parameters)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+            command.Parameters.AddWithValue(name, value);
+        return await command.ExecuteScalarAsync(ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task SaveReactionRetryAsync(ReactionRetry retry, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("save a reaction retry");
+        await Locked(async () =>
+        {
+            await using var transaction = (SqliteTransaction)await _connection.BeginTransactionAsync(ct);
+            var id = Convert.ToInt64(await RunAsync(_connection, transaction, """
+                INSERT INTO reaction_retries (consumer, event_pos, error, attempts, first_ms, next_ms, waiting)
+                VALUES (@consumer, @position, @error, @attempts, @first, @next, @waiting)
+                ON CONFLICT (consumer, event_pos) WHERE settled = 0 DO UPDATE SET
+                    error = excluded.error, attempts = excluded.attempts, first_ms = excluded.first_ms,
+                    next_ms = excluded.next_ms, waiting = excluded.waiting
+                RETURNING id
+                """, ct, ("@consumer", retry.Consumer), ("@position", retry.EventPosition), ("@error", retry.Error),
+                ("@attempts", retry.Attempts), ("@first", retry.First?.ToUnixTimeMilliseconds() ?? 0L),
+                ("@next", retry.Next?.ToUnixTimeMilliseconds() ?? 0L), ("@waiting", retry.Waiting ? 1L : 0L)), CultureInfo.InvariantCulture);
+            await RunAsync(_connection, transaction, "DELETE FROM reaction_retry_holds WHERE retry_id = @id", ct, ("@id", id));
+            foreach (var stream in retry.Holds.Distinct())
+                await RunAsync(_connection, transaction,
+                    "INSERT INTO reaction_retry_holds (retry_id, aggregate, aggregate_id) VALUES (@id, @aggregate, @aggregateId)", ct,
+                    ("@id", id), ("@aggregate", stream.Aggregate), ("@aggregateId", stream.Id));
+            await transaction.CommitAsync(ct);
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<ReactionRetry>> ListReactionRetriesAsync(CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT r.id, r.consumer, r.event_pos, r.error, r.attempts, r.first_ms, r.next_ms, r.waiting, h.aggregate, h.aggregate_id
+                FROM reaction_retries r LEFT JOIN reaction_retry_holds h ON h.retry_id = r.id
+                WHERE r.settled = 0 ORDER BY r.event_pos, r.id, h.aggregate, h.aggregate_id
+                """;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var retries = new List<ReactionRetry>();
+            while (await reader.ReadAsync(ct))
+            {
+                if (retries.Count == 0 || retries[^1].Id != reader.GetInt64(0))
+                    retries.Add(new ReactionRetry(reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3),
+                        reader.GetInt64(4), At(reader.GetInt64(5)), At(reader.GetInt64(6)), reader.GetInt64(7) != 0, new List<StreamRef>()));
+                if (!reader.IsDBNull(8))
+                    ((List<StreamRef>)retries[^1].Holds).Add(new StreamRef(reader.GetString(8), reader.GetString(9)));
+            }
+            return (IReadOnlyList<ReactionRetry>)retries;
+        }, ct);
+
+        static DateTimeOffset? At(long ms) => ms == 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(ms);
+    }
+
+    /// <inheritdoc/>
+    public async Task<RetriedBy?> RetryHoldingBeforeAsync(StreamRef stream, long position, CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT r.consumer, r.event_pos FROM reaction_retry_holds h JOIN reaction_retries r ON r.id = h.retry_id
+                WHERE h.aggregate = @aggregate AND h.aggregate_id = @aggregateId AND r.settled = 0 AND r.event_pos < @position
+                ORDER BY r.event_pos, r.id LIMIT 1
+                """;
+            command.Parameters.AddWithValue("@aggregate", stream.Aggregate);
+            command.Parameters.AddWithValue("@aggregateId", stream.Id);
+            command.Parameters.AddWithValue("@position", position);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            return await reader.ReadAsync(ct) ? new RetriedBy(reader.GetString(0), reader.GetInt64(1)) : null;
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task SettleReactionRetryAsync(long id, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("settle a reaction retry");
+        await Locked(async () =>
+        {
+            await RunAsync(_connection, null, "UPDATE reaction_retries SET settled = 1 WHERE id = @id", ct, ("@id", id));
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<long> KeepReactionRetryAsync(string consumer, Event ev, long attempts, string error,
+        IReadOnlyCollection<StreamRef> holds, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("keep a reaction as a dead letter");
+        return await Locked(async () =>
+        {
+            await using var transaction = (SqliteTransaction)await _connection.BeginTransactionAsync(ct);
+            var letter = Convert.ToInt64(await RunAsync(_connection, transaction, """
+                INSERT INTO dead_letters (consumer, event_pos, event, error, attempts, first_failed, last_failed)
+                VALUES (@consumer, @position, @event, @error, @attempts, @now, @now)
+                RETURNING id
+                """, ct, ("@consumer", consumer), ("@position", ev.Position), ("@event", JsonSerializer.Serialize(ev)), ("@error", error),
+                ("@attempts", attempts), ("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"))), CultureInfo.InvariantCulture);
+            foreach (var stream in holds.Distinct())
+                await RunAsync(_connection, transaction,
+                    "INSERT INTO dead_letter_holds (dead_letter_id, aggregate, aggregate_id) VALUES (@id, @aggregate, @aggregateId)", ct,
+                    ("@id", letter), ("@aggregate", stream.Aggregate), ("@aggregateId", stream.Id));
+            await RunAsync(_connection, transaction,
+                "UPDATE reaction_retries SET settled = 1 WHERE consumer = @consumer AND event_pos = @position AND settled = 0", ct,
+                ("@consumer", consumer), ("@position", ev.Position));
+            await transaction.CommitAsync(ct);
+            return letter;
         }, ct);
     }
 

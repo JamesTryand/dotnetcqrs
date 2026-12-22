@@ -96,11 +96,11 @@ public class ReactionSetAsideTests
         var consumer = new AsideConsumer(2, new InvalidOperationException("the key service is down"));
         engine.Register(consumer);
 
-        // The first try fails: blocked, nothing kept, although the event is two days old.
-        Assert.True(await PassFailsAsync(engine));
+        // The first try fails: nothing kept, although the event is two days old, and the consumer goes on.
+        Assert.False(await PassFailsAsync(engine));
         Assert.Empty(await store.ListDeadLettersAsync());
-        Assert.Equal(ConsumerState.Blocked, engine.Status().Single().State);
-        // Within the gap the pass skips it: no try, still blocked.
+        Assert.Equal([1L, 3L], consumer.Applied);
+        // Within the gap the pass skips it: no try.
         Assert.False(await PassFailsAsync(engine));
         Assert.Equal(1, consumer.Tries[2]);
         // The gaps grow: 1s, then 2s.
@@ -112,14 +112,16 @@ public class ReactionSetAsideTests
         clock.Now += TimeSpan.FromSeconds(1);
         await PassFailsAsync(engine);
         Assert.Equal(3, consumer.Tries[2]);
-        Assert.Equal(1, await store.CheckpointAsync("reactor:grant"));
+        Assert.Equal(3, await store.CheckpointAsync("reactor:grant"));
+        Assert.Equal(ConsumerState.Current, engine.Status().Single().State);
 
-        // An hour after the first try it is kept, and the consumer goes on.
+        // An hour after the first try it is kept.
         clock.Now += TimeSpan.FromHours(1);
         Assert.False(await PassFailsAsync(engine));
         var letter = Assert.Single(await store.ListDeadLettersAsync());
         Assert.Equal("reactor:grant", letter.Consumer);
         Assert.Equal(2, letter.EventPosition);
+        Assert.Equal(4, letter.Attempts);
         Assert.Contains("key service is down", letter.Error);
         Assert.Equal([1L, 3L], consumer.Applied);
         Assert.Equal(3, await store.CheckpointAsync("reactor:grant"));

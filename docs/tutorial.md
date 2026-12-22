@@ -606,20 +606,16 @@ appended, each consumer's lag and state, and the dead-letter depth.
 A reaction its target refuses is said and passed: the refusal is the target's answer. One that fails for any other
 reason (the key service down, a stream that cannot be loaded, a decide that throws a fault) is retried by the engine
 with growing gaps, 1 second doubling to 5 minutes, for `DOTNETCQRS_REACTION_RETRY_SECONDS` (default `3600`). Then it is
-kept as a **dead letter**, the log says so, and the reactor goes on to the next event. A reaction for an erased data
-subject is kept at once, since no retry can succeed (0.57.0; before, a failing reaction blocked its reactor until
-mended). The time counts from the first failed try this process saw, never from the event's age; a restart starts it
-again. Projections never set an event aside: a read model that skipped one would be wrong for good.
+kept as a **dead letter**, and the log says so. A reaction for an erased data subject is kept at once, since no retry can
+succeed. The retry is written to the event log at the first failure (0.58.0), so the reactor goes on at once, and a
+restart forgets neither the retry nor its time, which counts from the first failed try, never from the event's age. Projections never set an event aside: a read model that skipped one would be wrong for good.
 
-A later reaction to the same stream waits behind a kept one. A reactor's dead letter holds the streams its reactions
-had not yet reached, and a reaction from any reactor to one of them, at a later event, is kept behind it at once,
-naming it ("waits behind dead letter #3"); that reactor's reactions to other streams go on. One behind a reaction
-still being retried waits with it, counting no attempts, and is tried again on its own retry gap (up to five minutes)
-after that one applies, or is kept behind it once that one is kept. Reactions from the same event never wait on each
-other, and a refusal holds nothing back. A later reaction is held only once the earlier one has failed in this
-process: whenever the earlier reactor has not yet reached its event (it is behind, still retrying an earlier event for
-up to the retry time; the two events arrive in one pass; or after a restart, since a reaction still being retried is
-known only in memory), the later reaction is not held and may apply first. A letter already kept holds always.
+Reactions bound for one stream run in the order of their events, whichever reactor makes them (0.58.0): the engine takes
+its reactors through the log together, one event at a time. A failing reaction holds the streams its event had not yet
+reached, and only later reactions to those wait; every other stream goes on. One waiting behind a reaction still being
+retried counts no attempts and goes in the same pass that settles it. One behind a kept letter is kept behind it at
+once, naming it ("waits behind dead letter #3"). Reactions from the same event never wait on each other, and a refusal
+holds nothing back. A reactor added later, starting at the beginning of the log, catches up before the others go on.
 
 Once the cause is mended, replay the dead letters through their reactor. Listing and dismissing run beside a live
 writer, touching only its event log; a replay asks the running writer over HTTP:
