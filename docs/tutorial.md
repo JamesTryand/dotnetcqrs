@@ -614,10 +614,12 @@ again. Projections never set an event aside: a read model that skipped one would
 A later reaction to the same stream waits behind a kept one. A reactor's dead letter holds the streams its reactions
 had not yet reached, and a reaction from any reactor to one of them, at a later event, is kept behind it at once,
 naming it ("waits behind dead letter #3"); that reactor's reactions to other streams go on. One behind a reaction
-still being retried waits with it, counting no attempts, and applies once that one applies, or is kept behind it once
-that one is kept. Reactions from the same event never wait on each other, and a refusal holds nothing back. A later
-reaction is held only once the earlier one has failed: in the pass the two events arrive, or after a restart, a
-reactor that runs before the earlier one has failed is not held.
+still being retried waits with it, counting no attempts, and is tried again on its own retry gap (up to five minutes)
+after that one applies, or is kept behind it once that one is kept. Reactions from the same event never wait on each
+other, and a refusal holds nothing back. A later reaction is held only once the earlier one has failed in this
+process: whenever the earlier reactor has not yet reached its event (it is behind, still retrying an earlier event for
+up to the retry time; the two events arrive in one pass; or after a restart, since a reaction still being retried is
+known only in memory), the later reaction is not held and may apply first. A letter already kept holds always.
 
 Once the cause is mended, replay the dead letters through their reactor. Listing and dismissing run beside a live
 writer, touching only its event log; a replay asks the running writer over HTTP:

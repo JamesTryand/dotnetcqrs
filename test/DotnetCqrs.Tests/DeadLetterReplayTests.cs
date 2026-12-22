@@ -54,6 +54,13 @@ public sealed class DeadLetterReplayTests : IAsyncDisposable
         }
     }
 
+    /// <summary>A consumer that runs here and keeps no letters to replay, as the outbound caller's consumer.</summary>
+    private sealed class Plain(string name) : IConsumer
+    {
+        public string Name => name;
+        public Task ApplyAsync(Event ev, CancellationToken ct) => Task.CompletedTask;
+    }
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"dotnetcqrs-replay-{Guid.NewGuid():N}");
     private SqliteEventStore _store = null!;
     private WebApplication _app = null!;
@@ -193,16 +200,24 @@ public sealed class DeadLetterReplayTests : IAsyncDisposable
         var client = await StartAsync();
         var token = _tokens.Issue("operator", DeadLetterReplay.OperatorRole).Token;
         var ev = (await _store.PollAsync(0, 1)).Single();
+        // One whose consumer runs here and keeps no letters to replay (the outbound caller's), one whose consumer is gone.
+        _engine.Register(new Plain("extcall:notify"));
         await _store.AddDeadLetterAsync("extcall:notify", ev, "connection refused");
+        await _store.AddDeadLetterAsync("reactor:gone", ev, "boom");
         _holder.Error = null;
 
         using var all = await client.SendAsync(Post("/api/cqrs/deadletters/retry", token));
         var results = (await all.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results").EnumerateArray().ToList();
-        var other = results.Single(r => r.GetProperty("consumer").GetString() == "extcall:notify");
-        Assert.True(other.GetProperty("notReplayed").GetBoolean());
-        Assert.Equal(1, other.GetProperty("attempts").GetInt64());
-        var kept = (await _store.ListDeadLettersAsync()).Single();
-        Assert.Equal(("extcall:notify", "connection refused", 1L), (kept.Consumer, kept.Error, kept.Attempts));
+        foreach (var name in new[] { "extcall:notify", "reactor:gone" })
+        {
+            var other = results.Single(r => r.GetProperty("consumer").GetString() == name);
+            Assert.True(other.GetProperty("notReplayed").GetBoolean(), name);
+            Assert.Equal(1, other.GetProperty("attempts").GetInt64());
+        }
+        var left = await _store.ListDeadLettersAsync();
+        Assert.Equal([("extcall:notify", "connection refused", 1L), ("reactor:gone", "boom", 1L)],
+            left.OrderBy(l => l.Consumer).Select(l => (l.Consumer, l.Error, l.Attempts)).ToList());
+        var kept = left.Single(l => l.Consumer == "extcall:notify");
 
         // The command shows it, and counts it only when asked for by its id.
         var server = _app.GetTestServer();
