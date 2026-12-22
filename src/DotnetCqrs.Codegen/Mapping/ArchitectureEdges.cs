@@ -150,8 +150,8 @@ public static class ArchitectureEdges
                 continue;
             }
             if (cmd!.Public is null) { Refuse(id, $"command \"{cmdId}\" is not public here"); continue; }
-            var target = SingleTarget(e["targetId"]);
-            if (target is null) { Refuse(id, "a target id made of several fields is not translated yet: name one field"); continue; }
+            var targets = TargetFields(e["targetId"]);
+            if (targets is null) { Refuse(id, "the target id names no field of the source event"); continue; }
             var aggregate = !string.IsNullOrEmpty(cmd.Aggregate) ? cmd.Aggregate
                 : aggregateOverrides?.GetValueOrDefault(cmdId);
             if (string.IsNullOrEmpty(aggregate))
@@ -163,11 +163,34 @@ public static class ArchitectureEdges
             foreach (var cf in fields.Keys)
                 if (cmd.Fields?.Any(f => f.Name == cf) != true)
                     Refuse(id, $"command \"{cmdId}\" has no field \"{cf}\"");
+            // (0.4.0) the fields the edge derives: the target id it makes (a string), the source event's position in its
+            // stream (an integer)
+            var derived = (e["derived"] as JsonObject ?? []).ToDictionary(kv => kv.Key, kv => (string?)kv.Value ?? "");
+            var derivesSequence = false;
+            foreach (var (cf, what) in derived.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            {
+                var f = cmd.Fields?.FirstOrDefault(x => x.Name == cf);
+                if (f is null) { Refuse(id, $"command \"{cmdId}\" has no field \"{cf}\""); continue; }
+                if (fields.TryGetValue(cf, out var mappedFrom))
+                    Refuse(id, $"\"{cf}\" is both mapped from \"{mappedFrom}\" and derived from the {what}");
+                string want;
+                if (what == DotnetCqrs.Edges.Edges.DerivedTargetId) want = "string";
+                else if (what == DotnetCqrs.Edges.Edges.DerivedSequence) { want = "integer"; derivesSequence = true; }
+                else
+                {
+                    Refuse(id, $"\"{cf}\" is derived from \"{what}\", which is neither \"targetId\" nor \"sequence\"");
+                    continue;
+                }
+                if (f.Type != want || (f.Cardinality is { } card && card != "single"))
+                    Refuse(id, $"\"{cf}\" is {f.Type}, but the {what} is one {want}");
+            }
             var from = e["from"]!;
             var fromKey = (string)from["system"]!;
             if (SenderId(fromKey, id) is not { } fromId) continue;
             var edge = new EdgeIn(id, fromId, (string)from["event"]!, (int)from["version"]!,
-                Names.LowerFirst(Names.SanitizeName(aggregate)), Names.TypeName(cmd.Name, cmdId), target, fields);
+                Names.LowerFirst(Names.SanitizeName(aggregate)), Names.TypeName(cmd.Name, cmdId),
+                targets.Count == 1 ? targets[0] : "", fields,
+                targets.Count > 1 ? targets : null, derived.Count > 0 ? derived : null);
             ins.Add(edge);
 
             var sent = PublishedFields(edges, fromKey, edge.FromEvent, edge.FromVersion);
@@ -176,11 +199,23 @@ public static class ArchitectureEdges
                 var name = (string?)ex["name"] ?? "";
                 var given = ex["given"] as JsonObject ?? [];
                 var then = ex["then"] as JsonObject ?? [];
-                var message = new EdgeMessage("example", edge.FromSystem, edge.FromEvent, edge.FromVersion, DotnetCqrs.Edges.Edges.Only(given, sent));
-                var translated = edge.Translate(message);
+                long? sequence = ex["sequence"] is JsonValue sv && sv.TryGetValue<long>(out var s) ? s : null;
+                var message = new EdgeMessage("example", edge.FromSystem, edge.FromEvent, edge.FromVersion,
+                    DotnetCqrs.Edges.Edges.Only(given, sent), null, sequence);
+                EdgeCommand? translated = null;
                 string? detail = null;
-                if (translated is null)
-                    detail = $"\"{target}\" is empty, so the command has no target and is dropped";
+                if (sequence is not null && !derivesSequence)
+                    detail = "it gives a sequence, which the edge does not derive";
+                else
+                {
+                    try { translated = edge.Translate(message); }
+                    catch (EdgeSequenceMissingException missing) { detail = missing.Message; }
+                }
+                if (detail is not null) { }
+                else if (translated is null)
+                    detail = targets.Count == 1
+                        ? $"\"{targets[0]}\" is empty, so the command has no target and is dropped"
+                        : $"a value of {string.Join(", ", targets.Select(t => $"\"{t}\""))} is empty, so the command has no target and is dropped";
                 else if (translated.Id != (string?)then["targetId"])
                     detail = $"the target id is \"{translated.Id}\", not \"{(string?)then["targetId"]}\"";
                 else
@@ -256,7 +291,10 @@ public static class ArchitectureEdges
     static bool SameEdge(EdgeIn a, EdgeIn b) =>
         a.Id == b.Id && a.FromSystem == b.FromSystem && a.FromEvent == b.FromEvent && a.FromVersion == b.FromVersion
         && a.Aggregate == b.Aggregate && a.Command == b.Command && a.TargetField == b.TargetField
-        && a.Fields.Count == b.Fields.Count && a.Fields.All(kv => b.Fields.TryGetValue(kv.Key, out var v) && v == kv.Value);
+        && a.Fields.Count == b.Fields.Count && a.Fields.All(kv => b.Fields.TryGetValue(kv.Key, out var v) && v == kv.Value)
+        && (a.TargetFields ?? []).SequenceEqual(b.TargetFields ?? [])
+        && (a.Derived?.Count ?? 0) == (b.Derived?.Count ?? 0)
+        && (a.Derived ?? new Dictionary<string, string>()).All(kv => b.Derived != null && b.Derived.TryGetValue(kv.Key, out var v) && v == kv.Value);
 
     /// <summary>The key a coordinating document names this document by: the system whose release names its id, or
     /// whose document is the file at <paramref name="documentPath"/>. Exactly one.</summary>
@@ -319,17 +357,20 @@ public static class ArchitectureEdges
     {
         foreach (var kv in e["fields"] as JsonObject ?? [])
             yield return (string)kv.Value!;
-        if (SingleTarget(e["targetId"]) is { } t) yield return t;
+        foreach (var t in TargetFields(e["targetId"]) ?? []) yield return t;
     }
 
     private static List<string> PublishedFields(List<JsonObject> edges, string system, string ev, int version) =>
         edges.Where(e => (string?)e["from"]!["system"] == system && (string?)e["from"]!["event"] == ev && (int?)e["from"]!["version"] == version)
             .SelectMany(PublishedBy).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToList();
 
-    private static string? SingleTarget(JsonNode? node) => node switch
+    // the source event's field(s) an edge's target id is made of, in order: one, or (0.4.0) several, joined by
+    // Edges.JoinTarget
+    private static List<string>? TargetFields(JsonNode? node) => node switch
     {
-        JsonValue v when v.TryGetValue<string>(out var s) && s.Length > 0 => s,
-        JsonArray { Count: 1 } a when a[0] is JsonValue v1 && v1.TryGetValue<string>(out var s1) => s1,
+        JsonValue v when v.TryGetValue<string>(out var s) && s.Length > 0 => [s],
+        JsonArray { Count: > 0 } a when a.All(x => x is JsonValue xv && xv.TryGetValue<string>(out var xs) && xs.Length > 0)
+            => a.Select(x => (string)x!).ToList(),
         _ => null,
     };
 

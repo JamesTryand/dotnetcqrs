@@ -41,7 +41,14 @@ public static class EdgesGenerator
             var fields = string.Join(", ", e.Fields.OrderBy(kv => kv.Key, StringComparer.Ordinal)
                 .Select(kv => $"[{Lit(kv.Key)}] = {Lit(kv.Value)}"));
             b.AppendLine($"        new({Lit(e.Id)}, {Lit(e.FromSystem)}, {Lit(e.FromEvent)}, {e.FromVersion}, {Lit(e.Aggregate)}, {Lit(e.Command)}, {Lit(e.TargetField)},");
-            b.AppendLine($"            new Dictionary<string, string> {{ {fields} }}),");
+            // (0.4.0) a target id of several fields, and the fields the edge derives: written only when there are some,
+            // so an edge without them is generated as before
+            var extra = "";
+            if (e.TargetFields is { Count: > 0 } several)
+                extra += $", TargetFields: [{string.Join(", ", several.Select(Lit))}]";
+            if (e.Derived is { Count: > 0 } derived)
+                extra += $", Derived: new Dictionary<string, string> {{ {string.Join(", ", derived.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"[{Lit(kv.Key)}] = {Lit(kv.Value)}"))} }}";
+            b.AppendLine($"            new Dictionary<string, string> {{ {fields} }}{extra}),");
         }
         b.AppendLine("    ];");
         b.AppendLine();

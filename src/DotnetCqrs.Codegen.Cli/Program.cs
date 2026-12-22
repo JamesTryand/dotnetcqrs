@@ -123,7 +123,11 @@ try
         systemEdges = ArchitectureEdges.ForViews(architectures, systemNames, document, input!, overrides);
         Console.WriteLine($"edges of \"{systemEdges.System}\" in \"{systemEdges.Architecture}\": {systemEdges.In.Count} in, {systemEdges.Out.Count} published event(s)");
         foreach (var e in systemEdges.In)
-            Console.WriteLine($"  in  {e.Id}: {e.FromSystem} {e.FromEvent} v{e.FromVersion} -> {e.Command} on {e.Aggregate}, its id from {e.TargetField}");
+        {
+            Console.WriteLine($"  in  {e.Id}: {e.FromSystem} {e.FromEvent} v{e.FromVersion} -> {e.Command} on {e.Aggregate}, its id from {(e.TargetFields is { Count: > 0 } several ? string.Join(" + ", several) : e.TargetField)}");
+            foreach (var (k, v) in (e.Derived ?? new Dictionary<string, string>()).OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                Console.WriteLine($"      {k} takes the {v}");
+        }
         foreach (var o in systemEdges.Out)
             Console.WriteLine($"  out {o.Event} v{o.Version} ({o.EventType}): only {string.Join(", ", o.Fields)}");
         foreach (var r in systemEdges.Examples)

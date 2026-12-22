@@ -121,7 +121,15 @@ public sealed class EdgeIngest(
         Exception? again = null;
         foreach (var edge in matched)
         {
-            if (edge.Translate(m) is not { } c)
+            EdgeCommand? translated;
+            try { translated = edge.Translate(m); }
+            catch (EdgeSequenceMissingException missing)
+            {
+                // a sender too old to carry its stream position: never sent on without it, and never dropped quietly
+                await DeadLetterAsync(AsEvent(m), missing.Message, ct);
+                continue;
+            }
+            if (translated is not { } c)
             {
                 _log($"edges: message {m.Id} has no target on edge {edge.Id}, dropped");
                 continue;

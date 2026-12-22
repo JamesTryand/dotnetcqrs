@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "edgeMessage and the id it refers to, copied from eventmodelschema tag v6.1.1, schema/architecture.schema.json (architecture 0.2.0); only for checking the wire shape in EdgesNatsTests",
+  "$comment": "edgeMessage and the id it refers to, copied from eventmodelschema tag v6.4.2, schema/architecture.schema.json (architecture 0.4.0: sequence added; system's and data's descriptions not copied); only for checking the wire shape in EdgesNatsTests",
   "$defs": {
     "id": {
       "type": "string",
@@ -40,6 +40,11 @@
         "correlationId": {
           "type": "string",
           "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Since 0.4.0: the source event's position in its own stream (1 for a stream's first event): its aggregate instance's, never the store's."
         }
       },
       "additionalProperties": false
