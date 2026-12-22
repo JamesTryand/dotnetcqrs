@@ -230,6 +230,8 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
         Assert.True(resolve < program.IndexOf("IEventStore eventStore = postgres", StringComparison.Ordinal));
         var deadLetters = program.IndexOf("if (DeadLetterCommand.Handles(args))", StringComparison.Ordinal);
         Assert.True(deadLetters >= 0, program);
+        Assert.Contains("DeadLetters = isReader ? null : consumerState as IDeadLetterStore,", program);
+        Assert.Contains("RetryFor = readiness.ReactionRetryFor,", program);
         Assert.True(program.IndexOf("return await DeadLetterCommand.RunAsync(", deadLetters, StringComparison.Ordinal)
                     < program.IndexOf("await OpsServer.StartAsync(health)", StringComparison.Ordinal));
         Assert.Contains("catch (InvalidIdentitySettingException ex)", program);
@@ -558,6 +560,41 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
             }
             using (var traffic = await client.GetAsync("/healthz"))
                 Assert.Equal(HttpStatusCode.NotFound, traffic.StatusCode);
+
+            // Dead letters (0.57.0): a letter kept for one of this host's reactors is listed by a second process
+            // beside the running writer, a replay is asked for there, and the running writer takes the request and
+            // replays the event through that reactor (it reacts or passes; either way the letter is resolved).
+            var reactorName = Directory.GetFiles(_scratchDir, "*.cs", SearchOption.AllDirectories)
+                .Select(File.ReadAllText)
+                .Where(source => source.Contains(": IReactor", StringComparison.Ordinal))
+                .Select(source => System.Text.RegularExpressions.Regex.Match(source, "public string Name => \"([^\"]+)\";").Groups[1].Value)
+                .First(name => name.Length > 0);
+            await using (var letters = await OpenEventStoreAsync(postgres))
+            {
+                var placed = (await letters.LoadStreamAsync("order", "o1")).First(e => e.Type == "OrderPlaced");
+                await ((IDeadLetterStore)letters).AddDeadLetterAsync($"reactor:{reactorName}", placed, "planted by the test");
+            }
+            async Task<(int ExitCode, string Output)> DeadLetterCommandAsync(params string[] args)
+            {
+                var command = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                foreach (var a in new[] { "run", "--project", _scratchDir, "--no-build", "--" }.Concat(args)) command.ArgumentList.Add(a);
+                command.Environment["DOTNETCQRS_POSTGRES"] = postgres ?? "";
+                return await RunToExitAsync(command);
+            }
+            var (listed, listedOutput) = await DeadLetterCommandAsync("--dead-letters");
+            Assert.True(listed == 0 && listedOutput.Contains($"[pending] reactor:{reactorName}"), $"--dead-letters exited {listed}:\n{listedOutput}");
+            var (asked, askedOutput) = await DeadLetterCommandAsync("--retry-dead-letter", "all");
+            Assert.True(asked == 0, $"--retry-dead-letter exited {asked}:\n{askedOutput}");
+            var pendingOutput = "";
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                (_, pendingOutput) = await DeadLetterCommandAsync("--dead-letters");
+                if (pendingOutput.Contains("No dead letters.")) break;
+                await Task.Delay(500);
+            }
+            Assert.True(pendingOutput.Contains("No dead letters."), $"the running writer never replayed the letter:\n{pendingOutput}\n{Tail(hostLog)}");
+            var (_, allOutput) = await DeadLetterCommandAsync("--dead-letters", "--all");
+            Assert.Contains($"[resolved] reactor:{reactorName}", allOutput);
 
             // auto-ship-pending-orders is a same-aggregate reactor (order-placed ->
             // ship-order, both "order"): it must dispatch back into the SAME order's
