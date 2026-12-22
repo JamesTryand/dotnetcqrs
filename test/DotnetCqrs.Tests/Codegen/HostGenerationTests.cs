@@ -225,7 +225,13 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
 
         var resolve = program.IndexOf("NodeIdentity.FromEnvironment(\"OrderFulfillment\", role", StringComparison.Ordinal);
         Assert.True(resolve >= 0, program);
-        Assert.True(resolve < program.IndexOf("SqliteEventStore.OpenAsync", StringComparison.Ordinal));
+        // The node's own event log opens after its identity is resolved. The dead-letter commands (0.57.0) open the
+        // log too, earlier, but they run beside a live writer and return before this node binds or boots anything.
+        Assert.True(resolve < program.IndexOf("IEventStore eventStore = postgres", StringComparison.Ordinal));
+        var deadLetters = program.IndexOf("if (DeadLetterCommand.Handles(args))", StringComparison.Ordinal);
+        Assert.True(deadLetters >= 0, program);
+        Assert.True(program.IndexOf("return await DeadLetterCommand.RunAsync(", deadLetters, StringComparison.Ordinal)
+                    < program.IndexOf("await OpsServer.StartAsync(health)", StringComparison.Ordinal));
         Assert.Contains("catch (InvalidIdentitySettingException ex)", program);
         Assert.Contains("builder.Services.AddSingleton(nodeIdentity);", program);
 
@@ -310,6 +316,12 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
             }
             var member = await IssueAsync("member-app", "member");
             var guest = await IssueAsync("guest-app", "guest");
+
+            // The dead-letter commands (0.57.0) run beside the live writer too, against its own event log.
+            var (listExit, listOutput) = await RunAsync("dotnet", ["run", "--project", _scratchDir, "--no-build", "--", "--dead-letters"]);
+            Assert.True(listExit == 0 && listOutput.Contains("No dead letters."), $"--dead-letters exited {listExit}:\n{listOutput}");
+            var (retryExit, retryOutput) = await RunAsync("dotnet", ["run", "--project", _scratchDir, "--no-build", "--", "--retry-dead-letter", "7"]);
+            Assert.True(retryExit == 1 && retryOutput.Contains("no pending dead letter 7"), $"--retry-dead-letter exited {retryExit}:\n{retryOutput}");
             Assert.DoesNotContain(member, await File.ReadAllTextAsync(Directory.GetFiles(_scratchDir, "service-tokens.json", SearchOption.AllDirectories).Single()));
 
             Task<HttpResponseMessage> SendAsync(string path, object body, string? token)

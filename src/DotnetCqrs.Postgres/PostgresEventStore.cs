@@ -31,7 +31,7 @@ namespace DotnetCqrs.Postgres;
 /// reads and pooled connections. This backend deliberately does <b>not</b> deliver
 /// unrestricted concurrent multi-writer append; see <c>docs/postgres-backend.md</c>.</para>
 /// </summary>
-public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IHeartbeatStore, IExtCallOutbox, IOutbox
+public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLetterRetries, IHeartbeatStore, IExtCallOutbox, IOutbox
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS events (
@@ -66,6 +66,12 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IHeartbe
             first_failed text NOT NULL,
             last_failed  text NOT NULL,
             resolved     boolean NOT NULL DEFAULT false
+        );
+
+        -- Replays an operator asked for (IDeadLetterRetries), taken by the running engine between passes.
+        CREATE TABLE IF NOT EXISTS dead_letter_retries (
+            id        bigint PRIMARY KEY,
+            requested text NOT NULL
         );
 
         -- The external caller's outbox: events waiting for ExtCallOutboxWorker, one per consumer and event.
@@ -463,6 +469,68 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IHeartbe
         var affected = await command.ExecuteNonQueryAsync(ct);
         if (affected == 0)
             throw new KeyNotFoundException($"dead letter {id} not found");
+        await using var clear = connection.CreateCommand();
+        clear.CommandText = "DELETE FROM dead_letter_retries WHERE id = @id";
+        clear.Parameters.AddWithValue("@id", id);
+        await clear.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task RequestDeadLetterRetryAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO dead_letter_retries (id, requested)
+            SELECT id, @now FROM dead_letters WHERE id = @id AND resolved = false
+            ON CONFLICT (id) DO NOTHING
+            """;
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+        await command.ExecuteNonQueryAsync(ct);
+        await using var check = connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM dead_letters WHERE id = @id AND resolved = false";
+        check.Parameters.AddWithValue("@id", id);
+        if (Convert.ToInt64(await check.ExecuteScalarAsync(ct)) == 0)
+            throw new KeyNotFoundException($"no pending dead letter {id}");
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<DeadLetter>> RequestedDeadLetterRetriesAsync(CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT d.id, d.consumer, d.event_pos, d.event, d.error, d.attempts, d.first_failed, d.last_failed, d.resolved
+            FROM dead_letters d JOIN dead_letter_retries r ON r.id = d.id
+            WHERE d.resolved = false ORDER BY d.id
+            """;
+        var results = new List<DeadLetter>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
+            results.Add(new DeadLetter(
+                reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
+                reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
+                reader.GetBoolean(8)));
+        }
+        return results;
+    }
+
+    /// <inheritdoc/>
+    public async Task RecordDeadLetterRetryFailedAsync(long id, string error, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE dead_letters SET attempts = attempts + 1, last_failed = @now, error = @error WHERE id = @id;
+            DELETE FROM dead_letter_retries WHERE id = @id
+            """;
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@error", error);
+        command.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     // ---- IExtCallOutbox ----

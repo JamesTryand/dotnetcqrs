@@ -290,6 +290,17 @@ public static class HostProjectGenerator
         b.AppendLine("if (ServiceTokenCommand.Handles(args))");
         b.AppendLine("    return ServiceTokenCommand.Run(args, tokensPath, Console.Out, Console.Error);");
         b.AppendLine();
+        // QUESTIONS GM1 (the venture hub, 2026-12-22): a reaction that keeps failing is kept as a dead letter, and a
+        // person replays it once its cause is mended. Before anything binds, so they run beside a live writer.
+        b.AppendLine("// Dead letters, reactions the engine kept after its retries: --dead-letters [--all] lists them,");
+        b.AppendLine("// --retry-dead-letter <id|all> asks the running writer to replay them through their reactor (oldest first),");
+        b.AppendLine("// --dismiss-dead-letter <id> marks one handled without a replay. They touch only the writer's event log, found");
+        b.AppendLine("// as the node finds it below, so they run beside a live writer.");
+        b.AppendLine("if (DeadLetterCommand.Handles(args))");
+        b.AppendLine("    return await DeadLetterCommand.RunAsync(args, AppContext.BaseDirectory,");
+        b.AppendLine("        async path => await SqliteEventStore.OpenAsync(path), async connection => await PostgresEventStore.OpenAsync(connection),");
+        b.AppendLine("        Console.Out, Console.Error);");
+        b.AppendLine();
 
         // Health/telemetry contract section 2: the ops port binds first, before configuration is
         // read or anything opens, so a booting node answers /healthz instead of refusing
@@ -566,6 +577,11 @@ public static class HostProjectGenerator
         b.AppendLine("var engine = new ConsumerEngine(eventStore, consumerState, logger: Console.Error.WriteLine)");
         b.AppendLine("{");
         b.AppendLine("    LagThreshold = readiness.LagThreshold,");
+        // A reaction that keeps failing is kept as a dead letter after this long, and its reactor goes on (v0.57.0).
+        b.AppendLine("    // A reaction that keeps failing is kept as a dead letter after DOTNETCQRS_REACTION_RETRY_SECONDS (default");
+        b.AppendLine("    // 3600), and its reactor goes on; replay it with --retry-dead-letter. Reactors run on the writer only.");
+        b.AppendLine("    DeadLetters = isReader ? null : consumerState as IDeadLetterStore,");
+        b.AppendLine("    RetryFor = readiness.ReactionRetryFor,");
         b.AppendLine("};");
         foreach (var v in projectionVars)
             b.AppendLine($"engine.Register({v});");

@@ -15,7 +15,7 @@ namespace DotnetCqrs.EventStore;
 /// <see cref="ConsumerEngine"/> needs — checkpoints normally live in the same
 /// store being polled.
 /// </summary>
-public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeatStore, IExtCallOutbox, IOutbox
+public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IDeadLetterRetries, IHeartbeatStore, IExtCallOutbox, IOutbox
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS events (
@@ -47,6 +47,12 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeat
             first_failed TEXT NOT NULL,
             last_failed  TEXT NOT NULL,
             resolved     INTEGER NOT NULL DEFAULT 0
+        );
+
+        -- Replays an operator asked for (IDeadLetterRetries), taken by the running engine between passes.
+        CREATE TABLE IF NOT EXISTS dead_letter_retries (
+            id        INTEGER PRIMARY KEY,
+            requested TEXT NOT NULL
         );
 
         -- The external caller's outbox: events waiting for ExtCallOutboxWorker, one per consumer and event.
@@ -628,11 +634,77 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeat
         await Locked(async () =>
         {
             await using var command = _connection.CreateCommand();
-            command.CommandText = "UPDATE dead_letters SET resolved = 1 WHERE id = $id";
+            command.CommandText = "UPDATE dead_letters SET resolved = 1 WHERE id = $id; DELETE FROM dead_letter_retries WHERE id = $id";
             command.Parameters.AddWithValue("$id", id);
             var affected = await command.ExecuteNonQueryAsync(ct);
             if (affected == 0)
                 throw new KeyNotFoundException($"dead letter {id} not found");
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task RequestDeadLetterRetryAsync(long id, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("request a dead-letter replay");
+        await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO dead_letter_retries (id, requested)
+                SELECT id, $now FROM dead_letters WHERE id = $id AND resolved = 0
+                ON CONFLICT (id) DO NOTHING
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+            await command.ExecuteNonQueryAsync(ct);
+            await using var check = _connection.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM dead_letters WHERE id = $id AND resolved = 0";
+            check.Parameters.AddWithValue("$id", id);
+            if (Convert.ToInt64(await check.ExecuteScalarAsync(ct)) == 0)
+                throw new KeyNotFoundException($"no pending dead letter {id}");
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<DeadLetter>> RequestedDeadLetterRetriesAsync(CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT d.id, d.consumer, d.event_pos, d.event, d.error, d.attempts, d.first_failed, d.last_failed, d.resolved
+                FROM dead_letters d JOIN dead_letter_retries r ON r.id = d.id
+                WHERE d.resolved = 0 ORDER BY d.id
+                """;
+            var results = new List<DeadLetter>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
+                results.Add(new DeadLetter(
+                    reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
+                    reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
+                    reader.GetInt64(8) != 0));
+            }
+            return results;
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task RecordDeadLetterRetryFailedAsync(long id, string error, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("record a dead-letter replay");
+        await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE dead_letters SET attempts = attempts + 1, last_failed = $now, error = $error WHERE id = $id;
+                DELETE FROM dead_letter_retries WHERE id = $id
+                """;
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$error", error);
+            command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+            await command.ExecuteNonQueryAsync(ct);
         }, ct);
     }
 

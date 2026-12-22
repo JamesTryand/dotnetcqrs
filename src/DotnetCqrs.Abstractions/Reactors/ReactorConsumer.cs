@@ -10,11 +10,16 @@ namespace DotnetCqrs.Reactors;
 /// events like everything else rather than an out-of-band state change. Checkpointed
 /// as "reactor:&lt;name&gt;", sharing the same <see cref="ConsumerEngine"/> projections use.
 /// </summary>
-public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, Action<string>? logger = null) : IConsumer
+public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, Action<string>? logger = null) : IConsumer, ISetsAside
 {
     private readonly Action<string> _log = logger ?? (_ => { });
 
     public string Name => $"reactor:{reactor.Name}";
+
+    /// <summary>A reaction that keeps failing for any reason but its target's refusal is retried by the engine with
+    /// growing gaps, then kept as a dead letter a person can replay, and the reactor goes on; an erased data subject
+    /// is kept at once (v0.57.0; the venture hub's QUESTIONS GM1). Before, it blocked the reactor until mended.</summary>
+    public bool SetsAside => true;
 
     /// <summary>The stable id of one reaction to one event: the same inputs as pocketcqrs's
     /// <c>reactionCommandID</c> (the reactor's name, the causing event's id, the reaction's index),
@@ -86,7 +91,8 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
                 // engine logs the consumer, position and error. Reactions already
                 // dispatched for this event are dispatched again on retry and rely on the
                 // target decider's own idempotency, exactly as the ConcurrencyException
-                // path above does.
+                // path above does. Under an engine with dead letters, the retry has a time limit
+                // (ISetsAside): then the event is kept as a dead letter and the reactor goes on.
                 _log($"reaction rejected: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} error={ex.Message}");
             }

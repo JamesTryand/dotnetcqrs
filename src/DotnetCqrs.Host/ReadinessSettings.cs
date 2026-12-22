@@ -34,6 +34,13 @@ public sealed record ReadinessSettings(TimeSpan LagThreshold, TimeSpan CatchUpDe
     /// consumers' event in hand together, before it stops them (machine 1's drain deadline).</summary>
     public TimeSpan DrainDeadline { get; init; } = DefaultDrainDeadline;
 
+    public const string ReactionRetryVariable = "DOTNETCQRS_REACTION_RETRY_SECONDS";
+
+    /// <summary>How long a reaction that fails for any reason but its target's refusal is retried, with growing
+    /// gaps, before it is kept as a dead letter and its reactor goes on (<see cref="ConsumerEngine.RetryFor"/>);
+    /// a reaction for an erased data subject is kept at once.</summary>
+    public TimeSpan ReactionRetryFor { get; init; } = ConsumerEngine.DefaultRetryFor;
+
     public const string DependencyCheckIntervalVariable = "DOTNETCQRS_DEPENDENCY_CHECK_SECONDS";
     public const string DependencyFailuresVariable = "DOTNETCQRS_DEPENDENCY_FAILURES";
     public static readonly TimeSpan DefaultDependencyCheckInterval = TimeSpan.FromSeconds(5);
@@ -57,6 +64,8 @@ public sealed record ReadinessSettings(TimeSpan LagThreshold, TimeSpan CatchUpDe
             Environment.GetEnvironmentVariable(DependencyCheckIntervalVariable), DefaultDependencyCheckInterval),
         DependencyFailures = Count(DependencyFailuresVariable,
             Environment.GetEnvironmentVariable(DependencyFailuresVariable), DependencyMonitor.DefaultFailuresToDown),
+        ReactionRetryFor = Seconds(ReactionRetryVariable,
+            Environment.GetEnvironmentVariable(ReactionRetryVariable), ConsumerEngine.DefaultRetryFor),
     };
 
     private static int Count(string name, string? configured, int fallback)

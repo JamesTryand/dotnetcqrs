@@ -133,7 +133,8 @@ not a refusal. A hand-written decider refuses the same way once it sets
 **A change for hand-written hooks:** a hook a generated decider calls (an outcome's
 condition, its repeated items) runs inside that typed decider, so a refusal it
 throws must be a `CommandRejectedException`; anything else it throws is now a
-`500`, and a reactor sending the command retries it rather than dropping it. Because
+`500`, and a reactor sending the command retries it rather than dropping it (for an hour by default, then keeps it as
+a dead letter: see "When a reaction keeps failing"). Because
 `customerEmail` is personal data, it is typed `Pii<string>` rather than
 `string`, and the decider comes with a `PiiProtector`. Register the two
 together:
@@ -599,6 +600,29 @@ are cancelled mid-event, which the next start redoes, and the log says so.
 format, every one present from the first scrape: identity, readiness, commands by outcome
 (`accepted`, `rejected`, `conflict`, `unavailable`, `error`) with a duration histogram, events
 appended, each consumer's lag and state, and the dead-letter depth.
+
+### When a reaction keeps failing
+
+A reaction its target refuses is said and passed: the refusal is the target's answer. One that fails for any other
+reason (the key service down, a stream that cannot be loaded, a decide that throws a fault) is retried by the engine
+with growing gaps, 1 second doubling to 5 minutes, for `DOTNETCQRS_REACTION_RETRY_SECONDS` (default `3600`). Then it is
+kept as a **dead letter**, the log says so, and the reactor goes on to the next event. A reaction for an erased data
+subject is kept at once, since no retry can succeed (0.57.0; before, a failing reaction blocked its reactor until
+mended). The time counts from the first failed try this process saw, never from the event's age; a restart starts it
+again. Projections never set an event aside: a read model that skipped one would be wrong for good.
+
+Once the cause is mended, replay the dead letters through their reactor. These run beside a live writer, touching
+only its event log:
+
+```sh
+dotnet run -- --dead-letters [--all]          # pending (with --all, resolved too)
+dotnet run -- --retry-dead-letter <id|all>    # the running writer replays them, oldest first, between passes
+dotnet run -- --dismiss-dead-letter <id>      # marks one handled without a replay; it is kept, resolved
+```
+
+A replay that applies, or that the target refuses, resolves the letter; one that still fails records another
+attempt and keeps it, and the writer's log says which. An embedder of `ConsumerEngine` sets `DeadLetters` (the event
+store) and `RetryFor`; without `DeadLetters` a failing reaction is retried every pass, for ever.
 
 A writer also keeps a **heartbeat**: one row beside the event log
 (`writer_heartbeat`, never an event), upserted every `DOTNETCQRS_HEARTBEAT_INTERVAL_SECONDS`
