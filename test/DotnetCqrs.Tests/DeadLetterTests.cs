@@ -42,4 +42,27 @@ public class DeadLetterTests
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         await Assert.ThrowsAsync<KeyNotFoundException>(() => store.ResolveDeadLetterAsync(999));
     }
+
+    [Fact]
+    public async Task A_replay_request_is_listed_oldest_first_taken_off_when_resolved_and_a_failure_is_counted()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var appended = await store.AppendAsync("task", "t1", 0, [new NewEvent("TaskCreated", "{}"), new NewEvent("TaskCreated", "{}")]);
+        await store.AddDeadLetterAsync("reactor:grant", appended[0], "boom");
+        await store.AddDeadLetterAsync("reactor:grant", appended[1], "boom");
+        var ids = (await store.ListDeadLettersAsync()).Select(d => d.Id).ToList();
+
+        await store.RequestDeadLetterRetryAsync(ids[1]);
+        await store.RequestDeadLetterRetryAsync(ids[0]);
+        await store.RequestDeadLetterRetryAsync(ids[0]);
+        Assert.Equal(ids, (await store.RequestedDeadLetterRetriesAsync()).Select(d => d.Id).ToList());
+
+        await store.RecordDeadLetterRetryFailedAsync(ids[0], "still boom");
+        var kept = (await store.ListDeadLettersAsync()).Single(d => d.Id == ids[0]);
+        Assert.Equal(2, kept.Attempts);
+        Assert.Equal("still boom", kept.Error);
+        await store.ResolveDeadLetterAsync(ids[1]);
+        Assert.Empty(await store.RequestedDeadLetterRetriesAsync());
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.RequestDeadLetterRetryAsync(ids[1]));
+    }
 }

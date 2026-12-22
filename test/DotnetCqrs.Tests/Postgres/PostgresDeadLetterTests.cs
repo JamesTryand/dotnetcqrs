@@ -46,6 +46,30 @@ public class PostgresDeadLetterTests(PostgresFixture fx)
     }
 
     [SkippableFact]
+    public async Task A_replay_request_is_listed_oldest_first_taken_off_when_resolved_and_a_failure_is_counted()
+    {
+        Skip.IfNot(fx.Available, fx.SkipReason);
+        await using var store = await OpenAsync();
+        var appended = await store.AppendAsync("task", "t1", 0, [new NewEvent("TaskCreated", "{}"), new NewEvent("TaskCreated", "{}")]);
+        await store.AddDeadLetterAsync("reactor:grant", appended[0], "boom");
+        await store.AddDeadLetterAsync("reactor:grant", appended[1], "boom");
+        var ids = (await store.ListDeadLettersAsync()).Select(d => d.Id).ToList();
+
+        await store.RequestDeadLetterRetryAsync(ids[1]);
+        await store.RequestDeadLetterRetryAsync(ids[0]);
+        await store.RequestDeadLetterRetryAsync(ids[0]);
+        Assert.Equal(ids, (await store.RequestedDeadLetterRetriesAsync()).Select(d => d.Id).ToList());
+
+        await store.RecordDeadLetterRetryFailedAsync(ids[0], "still boom");
+        var kept = (await store.ListDeadLettersAsync()).Single(d => d.Id == ids[0]);
+        Assert.Equal(2, kept.Attempts);
+        Assert.Equal("still boom", kept.Error);
+        await store.ResolveDeadLetterAsync(ids[1]);
+        Assert.Empty(await store.RequestedDeadLetterRetriesAsync());
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.RequestDeadLetterRetryAsync(ids[1]));
+    }
+
+    [SkippableFact]
     public async Task ResolveDeadLetter_throws_for_an_unknown_id()
     {
         Skip.IfNot(fx.Available, fx.SkipReason);
