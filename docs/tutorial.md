@@ -393,7 +393,7 @@ model (`GET /api/query/{collection}`, or `POST` with the terms in a JSON body):
 
 ```sh
 dotnet new tool-manifest          # once, in your own repository
-dotnet tool install JamesTryand.DotnetCqrs.Codegen.Cli --version 0.57.0
+dotnet tool install JamesTryand.DotnetCqrs.Codegen.Cli --version 0.58.0
 dotnet tool run dotnetcqrs-codegen generate \
   --input order-fulfillment.json --output OrderFulfillment --host \
   --aggregate-override notify-shipping-partner=ShippingNotification
