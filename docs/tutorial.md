@@ -617,6 +617,10 @@ retried counts no attempts and goes in the same pass that settles it. One behind
 once, naming it ("waits behind dead letter #3"). Reactions from the same event never wait on each other, and a refusal
 holds nothing back. A reactor added later, starting at the beginning of the log, catches up before the others go on.
 
+What is being retried is shown only in the log, not by `--dead-letters` or a metric, and its reactor reads `current`. An
+event with several reactions is retried whole: those applied are skipped, one its target refused is sent again. A reactor
+that fails before naming a target (its own `React` throws) holds nothing.
+
 Once the cause is mended, replay the dead letters through their reactor. Listing and dismissing run beside a live
 writer, touching only its event log; a replay asks the running writer over HTTP:
 

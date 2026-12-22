@@ -5,7 +5,7 @@ namespace DotnetCqrs.Consumers;
 /// <summary>
 /// A later reaction to a stream waits behind an earlier one that failed (the venture hub's QUESTIONS GM4 (b),
 /// 2026-12-22): behind a pending dead letter that holds the stream, kept behind it at once; behind a reaction still
-/// being retried, waiting with it. A reactor consumer asks <see cref="HeldAsync"/> before each reaction and wraps a
+/// being retried, going in the pass that settles it (<see cref="ReactionRetry"/>). A reactor consumer asks <see cref="HeldAsync"/> before each reaction and wraps a
 /// failure in <see cref="Hold"/> with the streams it has not yet reached, as <c>ReactorConsumer</c> does; the engine
 /// records what each letter holds. Reactions from the same event never wait on each other.
 /// </summary>
@@ -70,7 +70,7 @@ public sealed class HoldingException(Exception cause, IReadOnlyList<StreamRef> h
 /// <summary>
 /// A reaction that waits behind an earlier one to the same stream. Behind a pending dead letter
 /// (<see cref="Letter"/> set) it is permanent: kept as a dead letter at once, naming the one ahead. Behind a reaction
-/// still being retried it is not: the engine waits, counting no attempts and starting no retry time.
+/// still being retried it is not: it is kept as a retry that waits, counting no attempts and starting no retry time.
 /// </summary>
 public sealed class WaitingException(StreamRef stream, long letter, long position, string? consumer)
     : Exception(letter != 0

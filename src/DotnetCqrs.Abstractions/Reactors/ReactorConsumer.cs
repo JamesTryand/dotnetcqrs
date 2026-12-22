@@ -17,8 +17,8 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
     public string Name => $"reactor:{reactor.Name}";
 
     /// <summary>A reaction that keeps failing for any reason but its target's refusal is retried by the engine with
-    /// growing gaps, then kept as a dead letter a person can replay, and the reactor goes on; an erased data subject
-    /// is kept at once (v0.57.0; the venture hub's QUESTIONS GM1). Before, it blocked the reactor until mended.</summary>
+    /// growing gaps, then kept as a dead letter a person can replay; the reactor goes on meanwhile. An erased data subject
+    /// is kept at once (the venture hub's QUESTIONS GM1 and GP1).</summary>
     public bool SetsAside => true;
 
     /// <summary>The stable id of one reaction to one event: the same inputs as pocketcqrs's
@@ -64,15 +64,28 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
             };
             // A later reaction to a stream an earlier failed one holds waits behind it: kept behind a pending dead
             // letter at once, naming it; behind a reaction still being retried, waiting with it.
-            if (await ReactionHolds.HeldAsync(new StreamRef(reaction.Aggregate, reaction.Id), ev.Position, ct) is { } waiting)
+            WaitingException? waiting;
+            bool applied;
+            try
             {
+                waiting = await ReactionHolds.HeldAsync(new StreamRef(reaction.Aggregate, reaction.Id), ev.Position, ct);
                 // Applied already (this event retried whole after a later reaction failed): it holds nothing back.
-                if (await registry.AlreadyAppliedAsync(reaction.Aggregate, reaction.Id, (string)meta["commandId"], ct))
-                {
-                    _log($"reaction already applied, skipped: reactor={reactor.Name} cause={ev.Id} " +
-                         $"target={reaction.Aggregate}/{reaction.Id} command={reaction.Command.Name}");
-                    continue;
-                }
+                applied = waiting is not null
+                    && await registry.AlreadyAppliedAsync(reaction.Aggregate, reaction.Id, (string)meta["commandId"], ct);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                // Every way a reaction can fail names its stream, or a later one would overtake it.
+                throw ReactionHolds.Hold(ex, Rest(i));
+            }
+            if (applied)
+            {
+                _log($"reaction already applied, skipped: reactor={reactor.Name} cause={ev.Id} " +
+                     $"target={reaction.Aggregate}/{reaction.Id} command={reaction.Command.Name}");
+                continue;
+            }
+            if (waiting is not null)
+            {
                 _log($"reaction waits behind an earlier one to the same stream: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} {waiting.Message}");
                 throw ReactionHolds.Hold(waiting, Rest(i));
@@ -106,13 +119,10 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
                 // Anything else propagates: a dependency failure (event store, key
                 // service, a timeout, shutdown) or a bug around the decision means the
                 // command was never decided on its merits. Dropping it would advance the
-                // checkpoint and lose the reaction for good; instead the consumer blocks
-                // and retries the whole event next pass, as a projection does, and the
-                // engine logs the consumer, position and error. Reactions already
-                // dispatched for this event are dispatched again on retry and rely on the
-                // target decider's own idempotency, exactly as the ConcurrencyException
-                // path above does. Under an engine with dead letters, the retry has a time limit
-                // (ISetsAside): then the event is kept as a dead letter and the reactor goes on.
+                // checkpoint and lose the reaction for good; instead the engine retries the
+                // whole event for a time, then keeps it as a dead letter, while the reactor goes
+                // on (ISetsAside). Reactions already applied for this event are skipped on the
+                // retry by their command id; one refused here is sent again.
                 _log($"reaction rejected: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} error={ex.Message}");
             }

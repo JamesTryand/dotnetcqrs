@@ -127,6 +127,31 @@ public class ReactionOrderTests
         Assert.Empty(await w.Store.ListDeadLettersAsync(includeResolved: true));
     }
 
+    // Fails without naming a stream, as a reactor whose own React throws does.
+    private sealed class Throws(string name) : IReactor
+    {
+        public bool Broken { get; set; } = true;
+        public string Name => name;
+        // Only the purchases: one that also answered the grants it causes would never reach the end of the log.
+        public IReadOnlyList<Reaction> React(Event ev) => ev.Type != "PurchaseRecorded" ? []
+            : ev.Position == 1 && Broken ? throw new InvalidOperationException("a bug in the reactor")
+            : To("Grant", $"{ev.Position}");
+    }
+
+    [Fact]
+    public async Task A_failure_naming_no_stream_holds_nothing()
+    {
+        var w = await World.CreateAsync(2);
+        var reactor = new Throws("bug");
+        var engine = new ConsumerEngine(w.Store, w.Store, timeProvider: w.Clock) { DeadLetters = w.Store };
+        engine.Register(new ReactorConsumer(reactor, w.Registry));
+        await engine.RunOnceAsync();
+        reactor.Broken = false;
+        w.Clock.Now += TimeSpan.FromSeconds(1);
+        await engine.RunOnceAsync();
+        Assert.Equal(["Grant 2", "Grant 1"], w.Log); // known: nothing says what to wait for
+    }
+
     [Fact]
     public async Task Reactors_at_different_positions_repeat_nothing()
     {
