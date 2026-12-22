@@ -225,7 +225,18 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
 
         var resolve = program.IndexOf("NodeIdentity.FromEnvironment(\"OrderFulfillment\", role", StringComparison.Ordinal);
         Assert.True(resolve >= 0, program);
-        Assert.True(resolve < program.IndexOf("SqliteEventStore.OpenAsync", StringComparison.Ordinal));
+        // The node's own event log opens after its identity is resolved. The dead-letter commands (0.57.0) open the
+        // log too, earlier, but they run beside a live writer and return before this node binds or boots anything.
+        Assert.True(resolve < program.IndexOf("IEventStore eventStore = postgres", StringComparison.Ordinal));
+        var deadLetters = program.IndexOf("if (DeadLetterCommand.Handles(args))", StringComparison.Ordinal);
+        Assert.True(deadLetters >= 0, program);
+        Assert.Contains("DeadLetters = isReader ? null : consumerState as IDeadLetterStore,", program);
+        Assert.Contains("RetryFor = readiness.ReactionRetryFor,", program);
+        // The writer replays dead letters when asked over HTTP (0.57.0; QUESTIONS GM5 (b)); a reader maps no such route.
+        Assert.Contains("if (!isReader && consumerState is IDeadLetterStore replayStore)\n    app.MapDeadLetterReplay(engine, replayStore);",
+            program.ReplaceLineEndings("\n"));
+        Assert.True(program.IndexOf("return await DeadLetterCommand.RunAsync(", deadLetters, StringComparison.Ordinal)
+                    < program.IndexOf("await OpsServer.StartAsync(health)", StringComparison.Ordinal));
         Assert.Contains("catch (InvalidIdentitySettingException ex)", program);
         Assert.Contains("builder.Services.AddSingleton(nodeIdentity);", program);
 
@@ -310,6 +321,29 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
             }
             var member = await IssueAsync("member-app", "member");
             var guest = await IssueAsync("guest-app", "guest");
+
+            // The dead-letter commands (0.57.0) run beside the live writer too, against its own event log.
+            var (listExit, listOutput) = await RunAsync("dotnet", ["run", "--project", _scratchDir, "--no-build", "--", "--dead-letters"]);
+            Assert.True(listExit == 0 && listOutput.Contains("No dead letters."), $"--dead-letters exited {listExit}:\n{listOutput}");
+            // --retry-dead-letter asks the running writer over HTTP (0.57.0), with the operator's token from the environment:
+            // none, a token without the role, and one with it (no such letter: the writer's own answer, so the dead-letter
+            // route won over the gateway's {aggregate}/{id}/{command}).
+            async Task<(int ExitCode, string Output)> RetryAsync(string? token)
+            {
+                var command = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                foreach (var a in new[] { "run", "--project", _scratchDir, "--no-build", "--", "--retry-dead-letter", "7" }) command.ArgumentList.Add(a);
+                command.Environment["ASPNETCORE_URLS"] = $"http://127.0.0.1:{port}";
+                command.Environment.Remove("DOTNETCQRS_WRITER_URL");
+                if (token is null) command.Environment.Remove(DotnetCqrs.Host.DeadLetterCommand.TokenVariable);
+                else command.Environment[DotnetCqrs.Host.DeadLetterCommand.TokenVariable] = token;
+                return await RunToExitAsync(command);
+            }
+            var (noToken, noTokenOutput) = await RetryAsync(null);
+            Assert.True(noToken == 1 && noTokenOutput.Contains(DotnetCqrs.Host.DeadLetterCommand.TokenVariable), $"--retry-dead-letter exited {noToken}:\n{noTokenOutput}");
+            var (notOperator, notOperatorOutput) = await RetryAsync(member);
+            Assert.True(notOperator == 1 && notOperatorOutput.Contains("does not have the role"), $"--retry-dead-letter exited {notOperator}:\n{notOperatorOutput}");
+            var (retryExit, retryOutput) = await RetryAsync(await IssueAsync("ops", DotnetCqrs.Host.DeadLetterReplay.OperatorRole));
+            Assert.True(retryExit == 1 && retryOutput.Contains("no pending dead letter 7"), $"--retry-dead-letter exited {retryExit}:\n{retryOutput}");
             Assert.DoesNotContain(member, await File.ReadAllTextAsync(Directory.GetFiles(_scratchDir, "service-tokens.json", SearchOption.AllDirectories).Single()));
 
             Task<HttpResponseMessage> SendAsync(string path, object body, string? token)
@@ -546,6 +580,39 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
             }
             using (var traffic = await client.GetAsync("/healthz"))
                 Assert.Equal(HttpStatusCode.NotFound, traffic.StatusCode);
+
+            // Dead letters (0.57.0): a letter kept for one of this host's reactors is listed by a second process
+            // beside the running writer; --retry-dead-letter there asks the running writer over HTTP, which replays the
+            // event through that reactor at once (it reacts or passes; either way the letter is resolved) and answers.
+            var reactorName = Directory.GetFiles(_scratchDir, "*.cs", SearchOption.AllDirectories)
+                .Select(File.ReadAllText)
+                .Where(source => source.Contains(": IReactor", StringComparison.Ordinal))
+                .Select(source => System.Text.RegularExpressions.Regex.Match(source, "public string Name => \"([^\"]+)\";").Groups[1].Value)
+                .First(name => name.Length > 0);
+            await using (var letters = await OpenEventStoreAsync(postgres))
+            {
+                var placed = (await letters.LoadStreamAsync("order", "o1")).First(e => e.Type == "OrderPlaced");
+                await ((IDeadLetterStore)letters).AddDeadLetterAsync($"reactor:{reactorName}", placed, "planted by the test");
+            }
+            var operatorToken = new DotnetCqrs.Host.ServiceTokenStore(TokensPath).Issue("operator", DotnetCqrs.Host.DeadLetterReplay.OperatorRole).Token;
+            async Task<(int ExitCode, string Output)> DeadLetterCommandAsync(params string[] args)
+            {
+                var command = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                foreach (var a in new[] { "run", "--project", _scratchDir, "--no-build", "--" }.Concat(args)) command.ArgumentList.Add(a);
+                command.Environment["DOTNETCQRS_POSTGRES"] = postgres ?? "";
+                command.Environment["ASPNETCORE_URLS"] = $"http://127.0.0.1:{port}";
+                command.Environment.Remove("DOTNETCQRS_WRITER_URL");
+                command.Environment[DotnetCqrs.Host.DeadLetterCommand.TokenVariable] = operatorToken;
+                return await RunToExitAsync(command);
+            }
+            var (listed, listedOutput) = await DeadLetterCommandAsync("--dead-letters");
+            Assert.True(listed == 0 && listedOutput.Contains($"[pending] reactor:{reactorName}"), $"--dead-letters exited {listed}:\n{listedOutput}");
+            var (asked, askedOutput) = await DeadLetterCommandAsync("--retry-dead-letter", "all");
+            Assert.True(asked == 0 && askedOutput.Contains($"[resolved] reactor:{reactorName}"), $"--retry-dead-letter exited {asked}:\n{askedOutput}\n{Tail(hostLog)}");
+            var (_, pendingOutput) = await DeadLetterCommandAsync("--dead-letters");
+            Assert.True(pendingOutput.Contains("No dead letters."), $"the replay was answered but the letter is still pending:\n{pendingOutput}");
+            var (_, allOutput) = await DeadLetterCommandAsync("--dead-letters", "--all");
+            Assert.Contains($"[resolved] reactor:{reactorName}", allOutput);
 
             // auto-ship-pending-orders is a same-aggregate reactor (order-placed ->
             // ship-order, both "order"): it must dispatch back into the SAME order's

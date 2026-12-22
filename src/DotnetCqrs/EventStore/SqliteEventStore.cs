@@ -15,7 +15,7 @@ namespace DotnetCqrs.EventStore;
 /// <see cref="ConsumerEngine"/> needs — checkpoints normally live in the same
 /// store being polled.
 /// </summary>
-public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeatStore, IExtCallOutbox, IOutbox
+public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IDeadLetterHolds, IHeartbeatStore, IExtCallOutbox, IOutbox
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS events (
@@ -47,6 +47,14 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeat
             first_failed TEXT NOT NULL,
             last_failed  TEXT NOT NULL,
             resolved     INTEGER NOT NULL DEFAULT 0
+        );
+
+        -- The streams a reactor's dead letter holds back (IDeadLetterHolds): a later reaction to one waits behind it.
+        CREATE TABLE IF NOT EXISTS dead_letter_holds (
+            dead_letter_id INTEGER NOT NULL,
+            aggregate      TEXT NOT NULL,
+            aggregate_id   TEXT NOT NULL,
+            PRIMARY KEY (aggregate, aggregate_id, dead_letter_id)
         );
 
         -- The external caller's outbox: events waiting for ExtCallOutboxWorker, one per consumer and event.
@@ -421,26 +429,127 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IHeartbeat
         }, ct);
     }
 
-    /// <summary>Lists dead letters, pending only unless <paramref name="includeResolved"/>.</summary>
+    /// <inheritdoc/>
+    public async Task<long> AddDeadLetterHoldingAsync(string consumer, Event ev, string error, IReadOnlyCollection<StreamRef> holds,
+        CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("add dead letter");
+        return await Locked(async () =>
+        {
+            await using var transaction = (SqliteTransaction)await _connection.BeginTransactionAsync(ct);
+            var now = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+            await using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO dead_letters (consumer, event_pos, event, error, first_failed, last_failed)
+                VALUES ($consumer, $eventPos, $event, $error, $now, $now)
+                RETURNING id
+                """;
+            command.Parameters.AddWithValue("$consumer", consumer);
+            command.Parameters.AddWithValue("$eventPos", ev.Position);
+            command.Parameters.AddWithValue("$event", JsonSerializer.Serialize(ev));
+            command.Parameters.AddWithValue("$error", error);
+            command.Parameters.AddWithValue("$now", now);
+            var id = Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+            foreach (var stream in holds.Distinct())
+            {
+                await using var hold = _connection.CreateCommand();
+                hold.Transaction = transaction;
+                hold.CommandText = """
+                    INSERT INTO dead_letter_holds (dead_letter_id, aggregate, aggregate_id) VALUES ($id, $aggregate, $aggregateId)
+                    ON CONFLICT DO NOTHING
+                    """;
+                hold.Parameters.AddWithValue("$id", id);
+                hold.Parameters.AddWithValue("$aggregate", stream.Aggregate);
+                hold.Parameters.AddWithValue("$aggregateId", stream.Id);
+                await hold.ExecuteNonQueryAsync(ct);
+            }
+            await transaction.CommitAsync(ct);
+            return id;
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<HeldBy?> HoldingBeforeAsync(StreamRef stream, long position, CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            if (!await HasHoldsTableAsync(ct))
+                return null;
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT d.id, d.event_pos FROM dead_letter_holds h JOIN dead_letters d ON d.id = h.dead_letter_id
+                WHERE h.aggregate = $aggregate AND h.aggregate_id = $aggregateId AND d.resolved = 0 AND d.event_pos < $position
+                ORDER BY d.event_pos, d.id LIMIT 1
+                """;
+            command.Parameters.AddWithValue("$aggregate", stream.Aggregate);
+            command.Parameters.AddWithValue("$aggregateId", stream.Id);
+            command.Parameters.AddWithValue("$position", position);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            return await reader.ReadAsync(ct) ? new HeldBy(reader.GetInt64(0), reader.GetInt64(1)) : null;
+        }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task RecordDeadLetterAttemptAsync(long id, string error, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("record a dead-letter replay");
+        await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE dead_letters SET attempts = attempts + 1, last_failed = $now, error = $error WHERE id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$error", error);
+            command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+            if (await command.ExecuteNonQueryAsync(ct) == 0)
+                throw new KeyNotFoundException($"dead letter {id} not found");
+        }, ct);
+    }
+
+    // A store written before v0.57.0 and opened read-only has no holds table (a writable open adds it): its letters
+    // hold nothing.
+    private async Task<bool> HasHoldsTableAsync(CancellationToken ct)
+    {
+        await using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'dead_letter_holds'";
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) > 0;
+    }
+
+    /// <summary>Lists dead letters, pending only unless <paramref name="includeResolved"/>, each with what it holds.</summary>
     public async Task<IReadOnlyList<DeadLetter>> ListDeadLettersAsync(bool includeResolved = false, CancellationToken ct = default)
     {
         return await Locked(async () =>
         {
-            await using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT id, consumer, event_pos, event, error, attempts, first_failed, last_failed, resolved FROM dead_letters"
-                + (includeResolved ? " ORDER BY id" : " WHERE resolved = 0 ORDER BY id");
-
             var results = new List<DeadLetter>();
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
+            await using (var command = _connection.CreateCommand())
             {
-                var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
-                results.Add(new DeadLetter(
-                    reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
-                    reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
-                    reader.GetInt64(8) != 0));
+                command.CommandText = "SELECT id, consumer, event_pos, event, error, attempts, first_failed, last_failed, resolved FROM dead_letters"
+                    + (includeResolved ? " ORDER BY id" : " WHERE resolved = 0 ORDER BY id");
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
+                    results.Add(new DeadLetter(
+                        reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
+                        reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
+                        reader.GetInt64(8) != 0, []));
+                }
             }
-            return results;
+            if (results.Count == 0 || !await HasHoldsTableAsync(ct))
+                return (IReadOnlyList<DeadLetter>)results;
+            var holds = new Dictionary<long, List<StreamRef>>();
+            await using (var command = _connection.CreateCommand())
+            {
+                command.CommandText = "SELECT dead_letter_id, aggregate, aggregate_id FROM dead_letter_holds ORDER BY dead_letter_id, aggregate, aggregate_id";
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    if (!holds.TryGetValue(reader.GetInt64(0), out var list))
+                        holds[reader.GetInt64(0)] = list = [];
+                    list.Add(new StreamRef(reader.GetString(1), reader.GetString(2)));
+                }
+            }
+            return results.Select(dl => holds.TryGetValue(dl.Id, out var held) ? dl with { Holds = held } : dl).ToList();
         }, ct);
     }
 

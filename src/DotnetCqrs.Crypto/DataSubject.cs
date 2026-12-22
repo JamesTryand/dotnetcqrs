@@ -162,9 +162,13 @@ public sealed class SubjectStatus(IEventStore store) : ISubjectStatus
 /// can no longer be read": this one means "this person is gone; a returning person is a
 /// new subject with a new id".</summary>
 public sealed class SubjectErasedException(string subjectId)
-    : Exception($"data subject '{subjectId}' has been erased; a returning subject needs a new id, not this one.")
+    : Exception($"data subject '{subjectId}' has been erased; a returning subject needs a new id, not this one."),
+      DotnetCqrs.Consumers.IPermanentFailure
 {
     public string SubjectId { get; } = subjectId;
+
+    /// <summary>An erased subject stays erased: a reactor keeps such a reaction as a dead letter at once.</summary>
+    public bool Permanent => true;
 }
 
 /// <summary>Destroys a subject's key when their erasure lands in the log. A plain
