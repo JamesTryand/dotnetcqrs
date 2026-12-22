@@ -25,8 +25,10 @@ public static class DeadLetterReplay
     /// <summary>The routes' prefix.</summary>
     public const string Prefix = "/api/cqrs/deadletters";
 
-    /// <summary>One replay's outcome: the shape pocketcqrs's <c>DeadLetterResult</c> answers.</summary>
-    public sealed record Result(long Id, string Consumer, bool Resolved, long Attempts, string? Error);
+    /// <summary>One replay's outcome: the shape pocketcqrs's <c>DeadLetterResult</c> answers. <paramref name="NotReplayed"/>:
+    /// nothing on this writer can replay the letter (<see cref="ConsumerEngine.CanRedeliver"/>); it is left as it was,
+    /// its own cause and attempts kept.</summary>
+    public sealed record Result(long Id, string Consumer, bool Resolved, long Attempts, string? Error, bool NotReplayed = false);
 
     /// <summary>Maps the replay routes, open only to <paramref name="scheme"/>'s callers with <see cref="OperatorRole"/>
     /// (401 with no or an unknown token, 403 without the role).</summary>
@@ -56,6 +58,10 @@ public static class DeadLetterReplay
     /// records nothing: it is no failed replay.</summary>
     public static async Task<Result> ReplayAsync(ConsumerEngine engine, IDeadLetterStore store, DeadLetter letter, CancellationToken ct)
     {
+        if (!engine.CanRedeliver(letter.Consumer))
+            return new Result(letter.Id, letter.Consumer, false, letter.Attempts,
+                $"not replayed: no consumer named {letter.Consumer} that sets events aside runs on this writer; the letter is left as it was",
+                NotReplayed: true);
         try
         {
             await engine.RedeliverAsync(letter.Consumer, letter.Event, ct);

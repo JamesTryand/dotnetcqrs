@@ -633,9 +633,10 @@ letter) on the writer's traffic port, open only to a service token whose account
 (`--issue-token ops --role cqrs-operator`; not `operator`, which a model may use for a role of its own).
 `--retry-dead-letter` reads that token from `DOTNETCQRS_OPERATOR_TOKEN`, never from an argument or a file, and the
 writer's address from `DOTNETCQRS_WRITER_URL`, else the first address of `ASPNETCORE_URLS` (a wildcard host is read
-as localhost). A replay that applies, or that the target refuses, resolves the letter; one that still fails, or that
-waits behind an earlier letter to the same stream still pending, records another attempt and keeps it. Each outcome
-is printed, and the command exits 1 while one still fails. An embedder of `ConsumerEngine` sets `DeadLetters` (the
+as localhost), else the first port of `ASPNETCORE_HTTP_PORTS` (what .NET's container images set). A replay that applies, or that the target refuses, resolves the letter; one that still fails, or that
+waits behind an earlier letter to the same stream still pending, records another attempt and keeps it. A letter
+nothing on the writer can replay (an outbound caller's, or one whose reactor is gone) is left as it was, its cause
+kept, and answered `notReplayed`. Each outcome is printed, and the command exits 1 while one still fails. An embedder of `ConsumerEngine` sets `DeadLetters` (the
 event store) and `RetryFor`, and maps `MapDeadLetterReplay(engine, store)` on the writer; without `DeadLetters` a
 failing reaction is retried every pass, for ever. A reactor consumer of its own asks `ReactionHolds.HeldAsync` before
 each reaction and wraps a failure in `ReactionHolds.Hold`, as `ReactorConsumer` does.

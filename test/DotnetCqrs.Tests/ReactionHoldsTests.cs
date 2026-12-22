@@ -281,6 +281,40 @@ public class ReactionHoldsTests
     }
 
     [Fact]
+    public async Task A_reaction_already_applied_is_not_held_when_its_event_is_retried()
+    {
+        var (store, engine, clock) = await SetUpAsync();
+        var broken = true;
+        var registry = new DeciderRegistry(store);
+        // Typed refusals: a fault inside Decide is no refusal, so it is retried.
+        registry.Register("offering", new Decider<bool>
+        {
+            TypedRejections = true,
+            InitialState = () => false,
+            Decide = (_, cmd) => cmd.Name == "Flaky" && broken
+                ? throw new InvalidOperationException("the price list would not load")
+                : [new NewEvent("Granted", "{}")],
+            Evolve = (_, _) => true,
+        });
+        engine.Register(new ReactorConsumer(new Fixed("x", new() { [2] = [To("a"), To("b", "Flaky")] }), registry));
+
+        // a applies, b fails and is retried.
+        await PassAsync(engine);
+        Assert.Single(await store.LoadStreamAsync("offering", "a"));
+        Assert.Empty(await store.ListDeadLettersAsync());
+        // Meanwhile a letter for an earlier event holds a; b is mended.
+        var first = (await store.PollAsync(0, 1)).Single();
+        await store.AddDeadLetterHoldingAsync("reactor:other", first, "boom", [new StreamRef("offering", "a")]);
+        broken = false;
+        clock.Now += TimeSpan.FromSeconds(2);
+
+        await PassAsync(engine);
+        Assert.Single(await store.ListDeadLettersAsync()); // only the one planted
+        Assert.Single(await store.LoadStreamAsync("offering", "a"));
+        Assert.Single(await store.LoadStreamAsync("offering", "b"));
+    }
+
+    [Fact]
     public async Task A_refusal_keeps_no_letter_and_holds_nothing()
     {
         var (store, engine, _) = await SetUpAsync();

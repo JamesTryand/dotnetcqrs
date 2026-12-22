@@ -66,6 +66,13 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
             // letter at once, naming it; behind a reaction still being retried, waiting with it.
             if (await ReactionHolds.HeldAsync(new StreamRef(reaction.Aggregate, reaction.Id), ev.Position, ct) is { } waiting)
             {
+                // Applied already (this event retried whole after a later reaction failed): it holds nothing back.
+                if (await registry.AlreadyAppliedAsync(reaction.Aggregate, reaction.Id, (string)meta["commandId"], ct))
+                {
+                    _log($"reaction already applied, skipped: reactor={reactor.Name} cause={ev.Id} " +
+                         $"target={reaction.Aggregate}/{reaction.Id} command={reaction.Command.Name}");
+                    continue;
+                }
                 _log($"reaction waits behind an earlier one to the same stream: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} {waiting.Message}");
                 throw ReactionHolds.Hold(waiting, Rest(i));

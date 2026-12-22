@@ -130,6 +130,13 @@ public sealed class DeciderRegistry(IEventStore store)
         }
     }
 
+    /// <summary>Whether a command with <paramref name="commandId"/> has already produced events on the stream
+    /// <paramref name="aggregate"/>/<paramref name="aggregateId"/>: what <see cref="HandleWithMetaAsync"/> checks before
+    /// deciding. A reactor asks it before keeping a reaction behind another (the venture hub's QUESTIONS GM4 (b)), so a
+    /// reaction already applied holds nothing back.</summary>
+    public async Task<bool> AlreadyAppliedAsync(string aggregate, string aggregateId, string commandId, CancellationToken ct = default) =>
+        AlreadyApplied(await store.LoadStreamAsync(aggregate, aggregateId, ct), commandId);
+
     /// <summary>True when <paramref name="ex"/> was thrown by a decider's <c>Decide</c> during
     /// <see cref="HandleWithMetaAsync"/>: the command was refused on its merits. False for
     /// anything thrown around it -- loading the stream, revealing or protecting PII,

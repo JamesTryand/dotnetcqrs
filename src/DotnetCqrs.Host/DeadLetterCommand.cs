@@ -98,13 +98,16 @@ public static class DeadLetterCommand
     }
 
     /// <summary>The writer's traffic address a replay is asked at: <c>DOTNETCQRS_WRITER_URL</c>, else the first address
-    /// of <c>ASPNETCORE_URLS</c> (http before https, a wildcard host read as localhost), else
-    /// <c>http://localhost:5000</c>. Null when the one given is not an http or https URL.</summary>
+    /// of <c>ASPNETCORE_URLS</c> (http before https, a wildcard host read as localhost), else the first port of
+    /// <c>ASPNETCORE_HTTP_PORTS</c> on localhost (what .NET's container images set), else <c>http://localhost:5000</c>. Null when the one given is not an http or https URL.</summary>
     public static Uri? WriterAddress(Func<string, string?> environment)
     {
         if (environment("DOTNETCQRS_WRITER_URL") is { Length: > 0 } writer)
             return Absolute(writer);
-        var urls = (environment("ASPNETCORE_URLS") is { Length: > 0 } configured ? configured : "http://localhost:5000")
+        var urls = (environment("ASPNETCORE_URLS") is { Length: > 0 } configured ? configured
+                : environment("ASPNETCORE_HTTP_PORTS") is { Length: > 0 } ports
+                    ? string.Join(';', ports.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => $"http://localhost:{p}"))
+                    : "http://localhost:5000")
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var chosen = urls.FirstOrDefault(u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) ?? urls.FirstOrDefault();
         return chosen is null ? null
@@ -183,10 +186,11 @@ public static class DeadLetterCommand
             if (results.Count == 0)
                 error.WriteLine("No dead letters.");
             foreach (var r in results)
-                output.WriteLine(r.Resolved
-                    ? $"#{r.Id} [resolved] {r.Consumer}"
+                output.WriteLine(r.Resolved ? $"#{r.Id} [resolved] {r.Consumer}"
+                    : r.NotReplayed ? $"#{r.Id} [not replayed] {r.Consumer}: {r.Error}"
                     : $"#{r.Id} [still failing] {r.Consumer} (attempts {r.Attempts})\n  error: {r.Error}");
-            return results.All(r => r.Resolved) ? 0 : 1;
+            // A letter nothing on the writer can replay is shown, not counted, in a replay of all; asked for by its id, it is.
+            return results.Where(r => which != "all" || !r.NotReplayed).All(r => r.Resolved) ? 0 : 1;
         }
     }
 

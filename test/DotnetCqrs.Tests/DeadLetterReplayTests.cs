@@ -188,6 +188,31 @@ public sealed class DeadLetterReplayTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_letter_nothing_here_can_replay_is_left_as_it_was()
+    {
+        var client = await StartAsync();
+        var token = _tokens.Issue("operator", DeadLetterReplay.OperatorRole).Token;
+        var ev = (await _store.PollAsync(0, 1)).Single();
+        await _store.AddDeadLetterAsync("extcall:notify", ev, "connection refused");
+        _holder.Error = null;
+
+        using var all = await client.SendAsync(Post("/api/cqrs/deadletters/retry", token));
+        var results = (await all.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results").EnumerateArray().ToList();
+        var other = results.Single(r => r.GetProperty("consumer").GetString() == "extcall:notify");
+        Assert.True(other.GetProperty("notReplayed").GetBoolean());
+        Assert.Equal(1, other.GetProperty("attempts").GetInt64());
+        var kept = (await _store.ListDeadLettersAsync()).Single();
+        Assert.Equal(("extcall:notify", "connection refused", 1L), (kept.Consumer, kept.Error, kept.Attempts));
+
+        // The command shows it, and counts it only when asked for by its id.
+        var server = _app.GetTestServer();
+        var output = new StringWriter();
+        Assert.Equal(0, await DeadLetterCommand.RetryAsync("all", server.BaseAddress, token, server.CreateHandler(), output, TextWriter.Null));
+        Assert.Contains($"#{kept.Id} [not replayed] extcall:notify", output.ToString());
+        Assert.Equal(1, await DeadLetterCommand.RetryAsync(kept.Id.ToString(), server.BaseAddress, token, server.CreateHandler(), TextWriter.Null, TextWriter.Null));
+    }
+
+    [Fact]
     public async Task The_hosts_command_asks_the_writer_and_prints_the_outcome()
     {
         await StartAsync();
@@ -228,6 +253,8 @@ public sealed class DeadLetterReplayTests : IAsyncDisposable
         Assert.Equal(new Uri("http://localhost:5000/"), Address(("ASPNETCORE_URLS", "http://0.0.0.0:5000")));
         Assert.Equal(new Uri("http://localhost:5000/"), Address(("ASPNETCORE_URLS", "http://[::]:5000")));
         Assert.Equal(new Uri("http://127.0.0.1:7000/"), Address(("ASPNETCORE_URLS", "http://127.0.0.1:7000")));
+        Assert.Equal(new Uri("http://localhost:8080/"), Address(("ASPNETCORE_HTTP_PORTS", "8080;8081")));
+        Assert.Equal(new Uri("http://127.0.0.1:7000/"), Address(("ASPNETCORE_URLS", "http://127.0.0.1:7000"), ("ASPNETCORE_HTTP_PORTS", "8080")));
         Assert.Null(Address(("DOTNETCQRS_WRITER_URL", "not a url")));
     }
 }

@@ -546,6 +546,15 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
         return behind;
     }
 
+    /// <summary>Whether a dead letter of <paramref name="name"/> can be replayed here: a consumer of that name runs in
+    /// this engine and sets events aside. A letter of any other (gone, run elsewhere, or keeping no letters to replay)
+    /// is left as it was by a replay.</summary>
+    public bool CanRedeliver(string name)
+    {
+        lock (_consumersLock)
+            return _consumers.Any(r => r.Consumer.Name == name && SetsAside(r.Consumer));
+    }
+
     /// <summary>Hands <paramref name="ev"/>, kept as a dead letter, to the consumer named <paramref name="name"/>
     /// again, between passes: how a person replays it once its cause is mended. Only a consumer that sets aside is
     /// replayed. Returns normally when the event was applied this time (for a reactor: dispatched, already applied, or
