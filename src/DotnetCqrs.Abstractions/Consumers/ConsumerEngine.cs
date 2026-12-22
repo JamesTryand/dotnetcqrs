@@ -80,9 +80,9 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
     private static readonly TimeSpan MaxRetryGap = TimeSpan.FromMinutes(5);
 
     /// <summary>Where an event a consumer that sets aside (<see cref="ISetsAside"/>, a reactor) could not apply is
-    /// kept once the engine stops retrying it, and where replay requests are taken from
-    /// (<see cref="IDeadLetterRetries"/>). Null: such an event is retried every pass, for ever, as before v0.57.0.
-    /// Set it on the writer, where reactors run.</summary>
+    /// kept once the engine stops retrying it, with the streams it holds back when the store keeps them
+    /// (<see cref="IDeadLetterHolds"/>; see <see cref="ReactionHolds"/>). Null: such an event is retried every pass, for
+    /// ever, as before v0.57.0. Set it on the writer, where reactors run.</summary>
     public IDeadLetterStore? DeadLetters { get; init; }
 
     /// <summary>How long a consumer that sets aside has an event retried, with growing gaps (1s doubling to 5
@@ -262,8 +262,8 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
     /// consumer stops at the failing event and retries next pass; one that sets aside
     /// (<see cref="ISetsAside"/>, with <see cref="DeadLetters"/> set) retries it after growing gaps,
     /// skipped by the passes in between, and keeps it as a dead letter once <see cref="RetryFor"/> has
-    /// passed or its failure is permanent, then goes on. Replays an operator asked for are taken
-    /// first. Other consumers are unaffected. The consumer set is snapshotted first, so a Register/Unregister swap
+    /// passed or its failure is permanent, then goes on; one whose reaction waits behind an earlier one to the same
+    /// stream still being retried waits with it (<see cref="ReactionHolds"/>). Other consumers are unaffected. The consumer set is snapshotted first, so a Register/Unregister swap
     /// applies cleanly to the next pass. Throws an <see cref="AggregateException"/>
     /// covering every consumer that failed this pass, or returns normally if all
     /// succeeded.
@@ -325,8 +325,6 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
         {
         }
 
-        await TakeRetryRequestsAsync(snapshot, ct);
-
         List<Exception>? errors = null;
         foreach (var (consumer, checkpoints) in snapshot)
         {
@@ -383,14 +381,20 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
                     _progress[consumer.Name] = new Progress(pos, head, pendingSince, blocked);
                     try
                     {
-                        await consumer.ApplyAsync(ev, ct);
                         if (SetsAside(consumer))
+                        {
+                            await ReactionHolds.DeliverAsync(this, consumer.Name, () => consumer.ApplyAsync(ev, ct));
                             _failing.TryRemove(consumer.Name, out _);
+                        }
+                        else
+                        {
+                            await consumer.ApplyAsync(ev, ct);
+                        }
                     }
                     catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested)
                                                && DeadLetters is not null && SetsAside(consumer))
                     {
-                        if (!await SetAsideAsync(consumer, ev, ex, ct))
+                        if (Wait(consumer.Name, ev.Position, ex) || !await SetAsideAsync(consumer, ev, ex, ct))
                             throw;
                         // Kept as a dead letter: the position moves past it below, as for an applied event.
                     }
@@ -472,18 +476,25 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
     private async Task<bool> SetAsideAsync(IConsumer consumer, Event ev, Exception cause, CancellationToken ct)
     {
         var now = _time.GetUtcNow();
-        var failure = _failing.TryGetValue(consumer.Name, out var known) && known.Position == ev.Position
+        // A wait behind another reaction counts no attempts and starts no retry time: an event that waited and now
+        // fails on its own starts both afresh.
+        var failure = _failing.TryGetValue(consumer.Name, out var known) && known.Position == ev.Position && !known.Waiting
             ? known with { Attempts = known.Attempts + 1 }
             : new Failure(ev.Position, now, now, 1);
-        failure = failure with { Next = now + RetryGap(failure.Attempts) };
+        var holds = ReactionHolds.HoldsOf(cause);
+        failure = failure with { Next = now + RetryGap(failure.Attempts), Holds = holds };
         _failing[consumer.Name] = failure;
 
         var permanent = PermanentFailure.Is(cause);
         if (!permanent && now - failure.First < EffectiveRetryFor)
             return false;
+        long? id = null;
         try
         {
-            await DeadLetters!.AddDeadLetterAsync(consumer.Name, ev, cause.Message, ct);
+            if (DeadLetters is IDeadLetterHolds holding)
+                id = await holding.AddDeadLetterHoldingAsync(consumer.Name, ev, cause.Message, holds, ct);
+            else
+                await DeadLetters!.AddDeadLetterAsync(consumer.Name, ev, cause.Message, ct);
         }
         catch (Exception writeError) when (!(writeError is OperationCanceledException && ct.IsCancellationRequested))
         {
@@ -492,16 +503,55 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
                 new AggregateException(cause, writeError));
         }
         _failing.TryRemove(consumer.Name, out _);
-        var why = permanent ? "its failure is permanent" : $"it kept failing for {EffectiveRetryFor}";
+        var why = ReactionHolds.WaitingIn(cause) is { Permanent: true } waiting ? $"it waits behind dead letter #{waiting.Letter}"
+            : permanent ? "its failure is permanent"
+            : $"it kept failing for {EffectiveRetryFor}";
         _log($"event kept as a dead letter, the consumer goes on: replay it once the cause is mended (--retry-dead-letter): " +
-             $"consumer={consumer.Name} position={ev.Position} type={ev.Type} why={why} attempts={failure.Attempts} error={cause.Message}");
+             $"consumer={consumer.Name} position={ev.Position} type={ev.Type} why={why} attempts={failure.Attempts} " +
+             $"letter={id?.ToString(CultureInfo.InvariantCulture) ?? "?"} holds={string.Join(",", holds)} error={cause.Message}");
         return true;
+    }
+
+    /// <summary>A reaction of <paramref name="name"/>'s event at <paramref name="position"/> waits behind an earlier one
+    /// still being retried: recorded as waiting, tried again after a growing gap, with no attempt counted and no retry
+    /// time started. False for any other failure.</summary>
+    private bool Wait(string name, long position, Exception cause)
+    {
+        if (ReactionHolds.WaitingIn(cause) is not { Permanent: false })
+            return false;
+        var now = _time.GetUtcNow();
+        var failure = _failing.TryGetValue(name, out var known) && known.Position == position
+            ? known
+            : new Failure(position, now, now, 0);
+        var waits = failure.Waits + 1;
+        _failing[name] = failure with { Waiting = true, Waits = waits, Next = now + RetryGap(waits), Holds = ReactionHolds.HoldsOf(cause) };
+        return true;
+    }
+
+    /// <summary>What a reaction to <paramref name="stream"/> from the event at <paramref name="position"/> waits behind:
+    /// the store's earliest pending letter holding it for an earlier event, else the earliest reaction to it still being
+    /// retried here (<see cref="ReactionHolds.HeldAsync"/>).</summary>
+    internal async Task<WaitingException?> HeldAsync(StreamRef stream, long position, CancellationToken ct)
+    {
+        if (DeadLetters is IDeadLetterHolds holding && await holding.HoldingBeforeAsync(stream, position, ct) is { } letter)
+            return new WaitingException(stream, letter.Id, letter.EventPosition, null);
+        WaitingException? behind = null;
+        foreach (var (name, failure) in _failing)
+        {
+            if (failure.Position >= position || (behind is not null && failure.Position >= behind.Position))
+                continue;
+            if (failure.Holds?.Contains(stream) == true)
+                behind = new WaitingException(stream, 0, failure.Position, name);
+        }
+        return behind;
     }
 
     /// <summary>Hands <paramref name="ev"/>, kept as a dead letter, to the consumer named <paramref name="name"/>
     /// again, between passes: how a person replays it once its cause is mended. Only a consumer that sets aside is
     /// replayed. Returns normally when the event was applied this time (for a reactor: dispatched, already applied, or
-    /// refused by its target); throws when it still fails. The consumer's checkpoint does not move.</summary>
+    /// refused by its target); throws when it still fails, or when a reaction of it waits behind an earlier dead letter
+    /// to the same stream still pending (replay that one first; the answer names it). The consumer's checkpoint does
+    /// not move.</summary>
     public async Task RedeliverAsync(string name, Event ev, CancellationToken ct = default)
     {
         await _passGate.WaitAsync(ct);
@@ -510,7 +560,7 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
             List<Registration> snapshot;
             lock (_consumersLock)
                 snapshot = [.. _consumers];
-            await ReplayAsync(snapshot, name, ev, ct);
+            await ReactionHolds.DeliverAsync(this, name, () => ReplayAsync(snapshot, name, ev, ct));
         }
         finally
         {
@@ -527,50 +577,14 @@ public sealed class ConsumerEngine : IReadModelChangeFeed
         await consumer.ApplyAsync(ev, ct);
     }
 
-    /// <summary>Takes the replays an operator asked for (<see cref="IDeadLetterRetries"/>), oldest first, at the
-    /// start of a pass: each letter goes back to its consumer; applied resolves it, failing again records an attempt
-    /// and keeps it. A store that cannot be read is said and left for the next pass.</summary>
-    private async Task TakeRetryRequestsAsync(List<Registration> snapshot, CancellationToken ct)
+    private sealed record Failure(long Position, DateTimeOffset First, DateTimeOffset Next, int Attempts)
     {
-        if (DeadLetters is not IDeadLetterRetries retries)
-            return;
-        IReadOnlyList<DeadLetter> requested;
-        try
-        {
-            requested = await retries.RequestedDeadLetterRetriesAsync(ct);
-        }
-        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
-        {
-            _log($"dead-letter replay requests not read: {ex.Message}");
-            return;
-        }
-        foreach (var letter in requested)
-        {
-            if (_stopRequested)
-                return;
-            try
-            {
-                await ReplayAsync(snapshot, letter.Consumer, letter.Event, ct);
-                await DeadLetters.ResolveDeadLetterAsync(letter.Id, ct);
-                _log($"dead letter replayed and resolved: id={letter.Id} consumer={letter.Consumer} position={letter.EventPosition}");
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
-            {
-                _log($"dead letter replayed and still failing, kept: id={letter.Id} consumer={letter.Consumer} " +
-                     $"position={letter.EventPosition} error={ex.Message}");
-                try
-                {
-                    await retries.RecordDeadLetterRetryFailedAsync(letter.Id, ex.Message, ct);
-                }
-                catch (Exception recordError) when (!(recordError is OperationCanceledException && ct.IsCancellationRequested))
-                {
-                    _log($"dead-letter replay not recorded: id={letter.Id} error={recordError.Message}");
-                }
-            }
-        }
+        // Waiting behind another reaction still being retried: Waits counts the tries, never Attempts.
+        public bool Waiting { get; init; }
+        public int Waits { get; init; }
+        // The streams this event holds back, for later reactions to wait behind while it is retried.
+        public IReadOnlyList<StreamRef>? Holds { get; init; }
     }
-
-    private sealed record Failure(long Position, DateTimeOffset First, DateTimeOffset Next, int Attempts);
 
     /// <inheritdoc />
     public IDisposable Subscribe(IReadOnlyCollection<string> tables, Action<ReadModelChanged> onChanged)

@@ -611,18 +611,34 @@ subject is kept at once, since no retry can succeed (0.57.0; before, a failing r
 mended). The time counts from the first failed try this process saw, never from the event's age; a restart starts it
 again. Projections never set an event aside: a read model that skipped one would be wrong for good.
 
-Once the cause is mended, replay the dead letters through their reactor. These run beside a live writer, touching
-only its event log:
+A later reaction to the same stream waits behind a kept one. A reactor's dead letter holds the streams its reactions
+had not yet reached, and a reaction from any reactor to one of them, at a later event, is kept behind it at once,
+naming it ("waits behind dead letter #3"); that reactor's reactions to other streams go on. One behind a reaction
+still being retried waits with it, counting no attempts, and applies once that one applies, or is kept behind it once
+that one is kept. Reactions from the same event never wait on each other, and a refusal holds nothing back. A later
+reaction is held only once the earlier one has failed: in the pass the two events arrive, or after a restart, a
+reactor that runs before the earlier one has failed is not held.
+
+Once the cause is mended, replay the dead letters through their reactor. Listing and dismissing run beside a live
+writer, touching only its event log; a replay asks the running writer over HTTP:
 
 ```sh
-dotnet run -- --dead-letters [--all]          # pending (with --all, resolved too)
-dotnet run -- --retry-dead-letter <id|all>    # the running writer replays them, oldest first, between passes
+dotnet run -- --dead-letters [--all]          # pending (with --all, resolved too), with what each holds
+dotnet run -- --retry-dead-letter <id|all>    # the running writer replays them now, by event position, and answers
 dotnet run -- --dismiss-dead-letter <id>      # marks one handled without a replay; it is kept, resolved
 ```
 
-A replay that applies, or that the target refuses, resolves the letter; one that still fails records another
-attempt and keeps it, and the writer's log says which. An embedder of `ConsumerEngine` sets `DeadLetters` (the event
-store) and `RetryFor`; without `DeadLetters` a failing reaction is retried every pass, for ever.
+The replay route is `POST /api/cqrs/deadletters/{id}/retry` (or `/api/cqrs/deadletters/retry` for every pending
+letter) on the writer's traffic port, open only to a service token whose account has the role `cqrs-operator`
+(`--issue-token ops --role cqrs-operator`; not `operator`, which a model may use for a role of its own).
+`--retry-dead-letter` reads that token from `DOTNETCQRS_OPERATOR_TOKEN`, never from an argument or a file, and the
+writer's address from `DOTNETCQRS_WRITER_URL`, else the first address of `ASPNETCORE_URLS` (a wildcard host is read
+as localhost). A replay that applies, or that the target refuses, resolves the letter; one that still fails, or that
+waits behind an earlier letter to the same stream still pending, records another attempt and keeps it. Each outcome
+is printed, and the command exits 1 while one still fails. An embedder of `ConsumerEngine` sets `DeadLetters` (the
+event store) and `RetryFor`, and maps `MapDeadLetterReplay(engine, store)` on the writer; without `DeadLetters` a
+failing reaction is retried every pass, for ever. A reactor consumer of its own asks `ReactionHolds.HeldAsync` before
+each reaction and wraps a failure in `ReactionHolds.Hold`, as `ReactorConsumer` does.
 
 A writer also keeps a **heartbeat**: one row beside the event log
 (`writer_heartbeat`, never an event), upserted every `DOTNETCQRS_HEARTBEAT_INTERVAL_SECONDS`

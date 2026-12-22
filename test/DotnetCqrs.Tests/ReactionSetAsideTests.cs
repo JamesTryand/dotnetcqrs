@@ -12,8 +12,9 @@ namespace DotnetCqrs.Tests;
 /// <summary>
 /// A consumer that sets aside (a reactor) has an event that keeps failing retried with growing gaps, then kept as a
 /// dead letter, and goes on; a permanent failure (an erased subject) is kept at once; any other consumer never is
-/// (the venture hub's QUESTIONS GM1, 2026-12-22). A person replays a dead letter by asking the running engine
-/// (--retry-dead-letter). The clock is the engine's own, moved by hand: nothing here waits.
+/// (the venture hub's QUESTIONS GM1, 2026-12-22). A person replays a dead letter through the running writer
+/// (--retry-dead-letter, over HTTP: DeadLetterReplayTests). The clock is the engine's own, moved by hand: nothing here
+/// waits.
 /// </summary>
 public class ReactionSetAsideTests
 {
@@ -172,7 +173,7 @@ public class ReactionSetAsideTests
     }
 
     [Fact]
-    public async Task A_replay_asked_for_is_taken_by_the_running_engine_oldest_first()
+    public async Task A_replay_goes_through_the_consumer_records_a_failure_and_resolves_once_applied()
     {
         var (store, engine, _) = await SetUpAsync();
         var consumer = new AsideConsumer(2, new ErasedForTest());
@@ -180,22 +181,21 @@ public class ReactionSetAsideTests
         await engine.RunOnceAsync();
         var letter = Assert.Single(await store.ListDeadLettersAsync());
 
-        // Still failing: an attempt recorded, the letter kept, the request taken off.
-        await store.RequestDeadLetterRetryAsync(letter.Id);
-        await engine.RunOnceAsync();
+        // Still failing: an attempt recorded, the letter kept.
+        var failed = await DeadLetterReplay.ReplayAsync(engine, store, letter, CancellationToken.None);
+        Assert.False(failed.Resolved);
+        Assert.Equal(2, failed.Attempts);
         var kept = Assert.Single(await store.ListDeadLettersAsync());
         Assert.Equal(2, kept.Attempts);
-        Assert.Empty(await store.RequestedDeadLetterRetriesAsync());
 
         // Mended: the replay applies it and resolves the letter; the checkpoint does not move.
         consumer.Error = null;
-        await store.RequestDeadLetterRetryAsync(letter.Id);
-        await engine.RunOnceAsync();
+        var applied = await DeadLetterReplay.ReplayAsync(engine, store, kept, CancellationToken.None);
+        Assert.True(applied.Resolved);
         Assert.Empty(await store.ListDeadLettersAsync());
         Assert.Equal(2, consumer.Applied[^1]);
         Assert.Equal(3, await store.CheckpointAsync("reactor:grant"));
 
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.RequestDeadLetterRetryAsync(letter.Id));
         await Assert.ThrowsAsync<KeyNotFoundException>(() => engine.RedeliverAsync("reactor:gone", letter.Event));
     }
 
@@ -274,7 +274,7 @@ public class ReactionSetAsideTests
     // ---- the host's commands ----
 
     [Fact]
-    public async Task The_hosts_commands_list_ask_for_a_replay_and_dismiss()
+    public async Task The_hosts_commands_list_and_dismiss()
     {
         var (store, engine, _) = await SetUpAsync();
         engine.Register(new AsideConsumer(2, new ErasedForTest()));
@@ -286,15 +286,11 @@ public class ReactionSetAsideTests
         Assert.Equal(0, await DeadLetterCommand.RunAsync(["--dead-letters"], store, output, error));
         Assert.Contains($"#{letter.Id} [pending] reactor:grant", output.ToString());
 
-        Assert.Equal(0, await DeadLetterCommand.RunAsync(["--retry-dead-letter", "all"], store, output, error));
-        Assert.Equal(letter.Id, Assert.Single(await store.RequestedDeadLetterRetriesAsync()).Id);
-
         Assert.Equal(0, await DeadLetterCommand.RunAsync(["--dismiss-dead-letter", letter.Id.ToString()], store, output, error));
         Assert.Empty(await store.ListDeadLettersAsync());
         Assert.Single(await store.ListDeadLettersAsync(includeResolved: true));
-        Assert.Empty(await store.RequestedDeadLetterRetriesAsync());
 
-        Assert.Equal(1, await DeadLetterCommand.RunAsync(["--retry-dead-letter", "999"], store, output, error));
+        Assert.Equal(1, await DeadLetterCommand.RunAsync(["--dismiss-dead-letter", "999"], store, output, error));
         Assert.Equal(2, await DeadLetterCommand.RunAsync(["--retry-dead-letter"], store, output, error));
         Assert.True(DeadLetterCommand.Handles(["--dead-letters"]));
         Assert.False(DeadLetterCommand.Handles(["--verify"]));

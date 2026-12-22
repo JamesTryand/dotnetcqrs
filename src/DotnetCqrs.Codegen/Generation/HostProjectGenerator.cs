@@ -293,9 +293,10 @@ public static class HostProjectGenerator
         // QUESTIONS GM1 (the venture hub, 2026-12-22): a reaction that keeps failing is kept as a dead letter, and a
         // person replays it once its cause is mended. Before anything binds, so they run beside a live writer.
         b.AppendLine("// Dead letters, reactions the engine kept after its retries: --dead-letters [--all] lists them,");
-        b.AppendLine("// --retry-dead-letter <id|all> asks the running writer to replay them through their reactor (oldest first),");
-        b.AppendLine("// --dismiss-dead-letter <id> marks one handled without a replay. They touch only the writer's event log, found");
-        b.AppendLine("// as the node finds it below, so they run beside a live writer.");
+        b.AppendLine("// --retry-dead-letter <id|all> asks the running writer over HTTP to replay them through their reactor (by");
+        b.AppendLine("// event position), with the operator's token from DOTNETCQRS_OPERATOR_TOKEN, and prints the outcome;");
+        b.AppendLine("// --dismiss-dead-letter <id> marks one handled without a replay. The list and the dismissal touch only the");
+        b.AppendLine("// writer's event log, found as the node finds it below, so they run beside a live writer.");
         b.AppendLine("if (DeadLetterCommand.Handles(args))");
         b.AppendLine("    return await DeadLetterCommand.RunAsync(args, AppContext.BaseDirectory,");
         b.AppendLine("        async path => await SqliteEventStore.OpenAsync(path), async connection => await PostgresEventStore.OpenAsync(connection),");
@@ -808,6 +809,11 @@ public static class HostProjectGenerator
             b.AppendLine(hasPii
                 ? "    app.MapCqrsGateway(authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null).RequireAuthorization();"
                 : "    app.MapCqrsGateway().RequireAuthorization();");
+        // QUESTIONS GM5 (b) (the venture hub, 2026-12-22): the writer replays dead letters when asked over HTTP.
+        b.AppendLine("// Dead-letter replay, which --retry-dead-letter calls: on the writer only, open only to a service token whose");
+        b.AppendLine("// account has the role cqrs-operator. Each replay starts at once, and its outcome is the answer.");
+        b.AppendLine("if (!isReader && consumerState is IDeadLetterStore replayStore)");
+        b.AppendLine("    app.MapDeadLetterReplay(engine, replayStore);");
         // Each Map{Model}Route() below (ReadModelQueryGenerator) takes its own optional
         // `resolveOwnRole` for a read model declaring `requiredRole` (schema 2.7.0) --
         // same "left unset here, wired by the operator" posture as authorize/resolveActor

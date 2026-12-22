@@ -31,7 +31,7 @@ namespace DotnetCqrs.Postgres;
 /// reads and pooled connections. This backend deliberately does <b>not</b> deliver
 /// unrestricted concurrent multi-writer append; see <c>docs/postgres-backend.md</c>.</para>
 /// </summary>
-public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLetterRetries, IHeartbeatStore, IExtCallOutbox, IOutbox
+public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLetterHolds, IHeartbeatStore, IExtCallOutbox, IOutbox
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS events (
@@ -68,10 +68,12 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLet
             resolved     boolean NOT NULL DEFAULT false
         );
 
-        -- Replays an operator asked for (IDeadLetterRetries), taken by the running engine between passes.
-        CREATE TABLE IF NOT EXISTS dead_letter_retries (
-            id        bigint PRIMARY KEY,
-            requested text NOT NULL
+        -- The streams a reactor's dead letter holds back (IDeadLetterHolds): a later reaction to one waits behind it.
+        CREATE TABLE IF NOT EXISTS dead_letter_holds (
+            dead_letter_id bigint NOT NULL,
+            aggregate      text NOT NULL,
+            aggregate_id   text NOT NULL,
+            PRIMARY KEY (aggregate, aggregate_id, dead_letter_id)
         );
 
         -- The external caller's outbox: events waiting for ExtCallOutboxWorker, one per consumer and event.
@@ -439,24 +441,106 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLet
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<DeadLetter>> ListDeadLettersAsync(bool includeResolved = false, CancellationToken ct = default)
+    public async Task<long> AddDeadLetterHoldingAsync(string consumer, Event ev, string error, IReadOnlyCollection<StreamRef> holds,
+        CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO dead_letters (consumer, event_pos, event, error, first_failed, last_failed)
+            VALUES (@consumer, @eventPos, @event, @error, @now, @now)
+            RETURNING id
+            """;
+        command.Parameters.AddWithValue("@consumer", consumer);
+        command.Parameters.AddWithValue("@eventPos", ev.Position);
+        command.Parameters.AddWithValue("@event", JsonSerializer.Serialize(ev));
+        command.Parameters.AddWithValue("@error", error);
+        command.Parameters.AddWithValue("@now", now);
+        var id = (long)(await command.ExecuteScalarAsync(ct))!;
+        foreach (var stream in holds.Distinct())
+        {
+            await using var hold = connection.CreateCommand();
+            hold.Transaction = transaction;
+            hold.CommandText = """
+                INSERT INTO dead_letter_holds (dead_letter_id, aggregate, aggregate_id) VALUES (@id, @aggregate, @aggregateId)
+                ON CONFLICT DO NOTHING
+                """;
+            hold.Parameters.AddWithValue("@id", id);
+            hold.Parameters.AddWithValue("@aggregate", stream.Aggregate);
+            hold.Parameters.AddWithValue("@aggregateId", stream.Id);
+            await hold.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return id;
+    }
+
+    /// <inheritdoc/>
+    public async Task<HeldBy?> HoldingBeforeAsync(StreamRef stream, long position, CancellationToken ct = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(ct);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT id, consumer, event_pos, event, error, attempts, first_failed, last_failed, resolved FROM dead_letters"
-            + (includeResolved ? " ORDER BY id" : " WHERE resolved = false ORDER BY id");
-
-        var results = new List<DeadLetter>();
+        command.CommandText = """
+            SELECT d.id, d.event_pos FROM dead_letter_holds h JOIN dead_letters d ON d.id = h.dead_letter_id
+            WHERE h.aggregate = @aggregate AND h.aggregate_id = @aggregateId AND d.resolved = false AND d.event_pos < @position
+            ORDER BY d.event_pos, d.id LIMIT 1
+            """;
+        command.Parameters.AddWithValue("@aggregate", stream.Aggregate);
+        command.Parameters.AddWithValue("@aggregateId", stream.Id);
+        command.Parameters.AddWithValue("@position", position);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        return await reader.ReadAsync(ct) ? new HeldBy(reader.GetInt64(0), reader.GetInt64(1)) : null;
+    }
+
+    /// <inheritdoc/>
+    public async Task RecordDeadLetterAttemptAsync(long id, string error, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE dead_letters SET attempts = attempts + 1, last_failed = @now, error = @error WHERE id = @id";
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@error", error);
+        command.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+        if (await command.ExecuteNonQueryAsync(ct) == 0)
+            throw new KeyNotFoundException($"dead letter {id} not found");
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<DeadLetter>> ListDeadLettersAsync(bool includeResolved = false, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        var results = new List<DeadLetter>();
+        await using (var command = connection.CreateCommand())
         {
-            var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
-            results.Add(new DeadLetter(
-                reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
-                reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
-                reader.GetBoolean(8)));
+            command.CommandText = "SELECT id, consumer, event_pos, event, error, attempts, first_failed, last_failed, resolved FROM dead_letters"
+                + (includeResolved ? " ORDER BY id" : " WHERE resolved = false ORDER BY id");
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
+                results.Add(new DeadLetter(
+                    reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
+                    reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
+                    reader.GetBoolean(8), []));
+            }
         }
-        return results;
+        if (results.Count == 0)
+            return results;
+        var holds = new Dictionary<long, List<StreamRef>>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT dead_letter_id, aggregate, aggregate_id FROM dead_letter_holds ORDER BY dead_letter_id, aggregate, aggregate_id";
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (!holds.TryGetValue(reader.GetInt64(0), out var list))
+                    holds[reader.GetInt64(0)] = list = [];
+                list.Add(new StreamRef(reader.GetString(1), reader.GetString(2)));
+            }
+        }
+        return results.Select(dl => holds.TryGetValue(dl.Id, out var held) ? dl with { Holds = held } : dl).ToList();
     }
 
     /// <inheritdoc/>
@@ -469,68 +553,6 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IDeadLet
         var affected = await command.ExecuteNonQueryAsync(ct);
         if (affected == 0)
             throw new KeyNotFoundException($"dead letter {id} not found");
-        await using var clear = connection.CreateCommand();
-        clear.CommandText = "DELETE FROM dead_letter_retries WHERE id = @id";
-        clear.Parameters.AddWithValue("@id", id);
-        await clear.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <inheritdoc/>
-    public async Task RequestDeadLetterRetryAsync(long id, CancellationToken ct = default)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO dead_letter_retries (id, requested)
-            SELECT id, @now FROM dead_letters WHERE id = @id AND resolved = false
-            ON CONFLICT (id) DO NOTHING
-            """;
-        command.Parameters.AddWithValue("@id", id);
-        command.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
-        await command.ExecuteNonQueryAsync(ct);
-        await using var check = connection.CreateCommand();
-        check.CommandText = "SELECT COUNT(*) FROM dead_letters WHERE id = @id AND resolved = false";
-        check.Parameters.AddWithValue("@id", id);
-        if (Convert.ToInt64(await check.ExecuteScalarAsync(ct)) == 0)
-            throw new KeyNotFoundException($"no pending dead letter {id}");
-    }
-
-    /// <inheritdoc/>
-    public async Task<IReadOnlyList<DeadLetter>> RequestedDeadLetterRetriesAsync(CancellationToken ct = default)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT d.id, d.consumer, d.event_pos, d.event, d.error, d.attempts, d.first_failed, d.last_failed, d.resolved
-            FROM dead_letters d JOIN dead_letter_retries r ON r.id = d.id
-            WHERE d.resolved = false ORDER BY d.id
-            """;
-        var results = new List<DeadLetter>();
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-        {
-            var ev = JsonSerializer.Deserialize<Event>(reader.GetString(3))!;
-            results.Add(new DeadLetter(
-                reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), ev,
-                reader.GetString(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
-                reader.GetBoolean(8)));
-        }
-        return results;
-    }
-
-    /// <inheritdoc/>
-    public async Task RecordDeadLetterRetryFailedAsync(long id, string error, CancellationToken ct = default)
-    {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE dead_letters SET attempts = attempts + 1, last_failed = @now, error = @error WHERE id = @id;
-            DELETE FROM dead_letter_retries WHERE id = @id
-            """;
-        command.Parameters.AddWithValue("@id", id);
-        command.Parameters.AddWithValue("@error", error);
-        command.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
-        await command.ExecuteNonQueryAsync(ct);
     }
 
     // ---- IExtCallOutbox ----

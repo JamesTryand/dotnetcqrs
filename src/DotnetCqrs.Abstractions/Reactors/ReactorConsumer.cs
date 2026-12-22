@@ -33,9 +33,14 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
 
     public async Task ApplyAsync(Event ev, CancellationToken ct)
     {
+        var reactions = reactor.React(ev).ToList();
+        // The streams of the reactions from i on (those with a target id), which a failure at i holds back once its
+        // event is kept as a dead letter (the venture hub's QUESTIONS GM4 (b)).
+        IEnumerable<StreamRef> Rest(int i) => reactions.Skip(i).Where(r => !string.IsNullOrEmpty(r.Id)).Select(r => new StreamRef(r.Aggregate, r.Id));
         var index = 0;
-        foreach (var reaction in reactor.React(ev))
+        for (var i = 0; i < reactions.Count; i++)
         {
+            var reaction = reactions[i];
             // No target id: the event lacks the field its model names as the target (targetIdField).
             // Permanent, like an unregistered aggregate, so said, and the log moves on.
             if (string.IsNullOrEmpty(reaction.Id))
@@ -57,17 +62,25 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
                 // the dispatch and the checkpoint (found by HostKillTests, 2026-11-17).
                 ["commandId"] = ReactionCommandId(reactor.Name, ev.Id, index++),
             };
+            // A later reaction to a stream an earlier failed one holds waits behind it: kept behind a pending dead
+            // letter at once, naming it; behind a reaction still being retried, waiting with it.
+            if (await ReactionHolds.HeldAsync(new StreamRef(reaction.Aggregate, reaction.Id), ev.Position, ct) is { } waiting)
+            {
+                _log($"reaction waits behind an earlier one to the same stream: reactor={reactor.Name} cause={ev.Id} " +
+                     $"target={reaction.Aggregate}/{reaction.Id} {waiting.Message}");
+                throw ReactionHolds.Hold(waiting, Rest(i));
+            }
             try
             {
                 await registry.HandleWithMetaAsync(reaction.Aggregate, reaction.Id, reaction.Command, meta, ct);
                 _log($"reaction dispatched: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} command={reaction.Command.Name}");
             }
-            catch (ConcurrencyException)
+            catch (ConcurrencyException ex)
             {
                 // the target stream moved between load and append; stop and retry
                 // the whole event next pass, same as pocketcqrs's Dispatch.
-                throw;
+                throw ReactionHolds.Hold(ex, Rest(i));
             }
             catch (UnknownAggregateException ex)
             {
@@ -95,6 +108,11 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
                 // (ISetsAside): then the event is kept as a dead letter and the reactor goes on.
                 _log($"reaction rejected: reactor={reactor.Name} cause={ev.Id} " +
                      $"target={reaction.Aggregate}/{reaction.Id} error={ex.Message}");
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                // Any other failure, with the streams this reaction and those after it were bound for.
+                throw ReactionHolds.Hold(ex, Rest(i));
             }
         }
     }

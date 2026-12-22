@@ -46,27 +46,38 @@ public class PostgresDeadLetterTests(PostgresFixture fx)
     }
 
     [SkippableFact]
-    public async Task A_replay_request_is_listed_oldest_first_taken_off_when_resolved_and_a_failure_is_counted()
+    public async Task A_pending_letter_holds_its_streams_for_later_events_only()
     {
         Skip.IfNot(fx.Available, fx.SkipReason);
         await using var store = await OpenAsync();
         var appended = await store.AppendAsync("task", "t1", 0, [new NewEvent("TaskCreated", "{}"), new NewEvent("TaskCreated", "{}")]);
-        await store.AddDeadLetterAsync("reactor:grant", appended[0], "boom");
-        await store.AddDeadLetterAsync("reactor:grant", appended[1], "boom");
-        var ids = (await store.ListDeadLettersAsync()).Select(d => d.Id).ToList();
+        var stream = new StreamRef("offering", "s");
+        var id = await store.AddDeadLetterHoldingAsync("reactor:grant", appended[0], "boom", [stream, stream]);
 
-        await store.RequestDeadLetterRetryAsync(ids[1]);
-        await store.RequestDeadLetterRetryAsync(ids[0]);
-        await store.RequestDeadLetterRetryAsync(ids[0]);
-        Assert.Equal(ids, (await store.RequestedDeadLetterRetriesAsync()).Select(d => d.Id).ToList());
+        Assert.Null(await store.HoldingBeforeAsync(stream, appended[0].Position));
+        Assert.Equal(new HeldBy(id, appended[0].Position), await store.HoldingBeforeAsync(stream, appended[1].Position));
+        Assert.Null(await store.HoldingBeforeAsync(new StreamRef("offering", "t"), appended[1].Position));
+        Assert.Equal([stream], Assert.Single(await store.ListDeadLettersAsync()).Holds);
 
-        await store.RecordDeadLetterRetryFailedAsync(ids[0], "still boom");
-        var kept = (await store.ListDeadLettersAsync()).Single(d => d.Id == ids[0]);
+        await store.RecordDeadLetterAttemptAsync(id, "still boom");
+        var kept = Assert.Single(await store.ListDeadLettersAsync());
         Assert.Equal(2, kept.Attempts);
         Assert.Equal("still boom", kept.Error);
-        await store.ResolveDeadLetterAsync(ids[1]);
-        Assert.Empty(await store.RequestedDeadLetterRetriesAsync());
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.RequestDeadLetterRetryAsync(ids[1]));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.RecordDeadLetterAttemptAsync(999, "x"));
+
+        await store.ResolveDeadLetterAsync(id);
+        Assert.Null(await store.HoldingBeforeAsync(stream, appended[1].Position));
+    }
+
+    [SkippableFact]
+    public async Task A_letter_without_holds_holds_nothing()
+    {
+        Skip.IfNot(fx.Available, fx.SkipReason);
+        await using var store = await OpenAsync();
+        var appended = await store.AppendAsync("offering", "s", 0, [new NewEvent("Offered", "{}")]);
+        await store.AddDeadLetterAsync("extcall:notify", appended[0], "boom");
+        Assert.Null(await store.HoldingBeforeAsync(new StreamRef("offering", "s"), 99));
+        Assert.Empty(Assert.Single(await store.ListDeadLettersAsync()).Holds!);
     }
 
     [SkippableFact]
