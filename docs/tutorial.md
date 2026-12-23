@@ -694,6 +694,11 @@ small fixed harness alongside it in memory and running it in-process,
 against the dotnetcqrs the tool ships with, so no source checkout or
 `dotnet build` is needed). From the command line, that's `dotnetcqrs-codegen verify`;
 a generated host has the same check built in as `dotnet run -- --verify`.
+After a small change, run only what it affects: `--slice <id>` runs one slice's
+scenarios and `--scenario <id>` one scenario (either takes the exact name too),
+on both commands. A name the document doesn't have is an error, never a run of
+nothing. A host whose `Program.cs` was generated before this option passes
+`ScenarioSelection.Parse(args[1..]).Apply(document)` to `VerifyAsync` to get it.
 `test/DotnetCqrs.Tests/Codegen/ScenarioVerifierTests.cs` is a full worked
 call site. It's how the `status`-column gap above was originally found:
 the document's own view scenario expects `"status": "placed"`, the verifier

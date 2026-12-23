@@ -4,13 +4,13 @@ using DotnetCqrs.Codegen.Generation;
 using DotnetCqrs.Codegen.Mapping;
 using DotnetCqrs.Codegen.Verification;
 
-// Hand-rolled, not System.CommandLine: two subcommands, seven flags (one repeatable,
+// Hand-rolled, not System.CommandLine: two subcommands, a few flags (some repeatable,
 // three host-only) is still small enough that a dependency buys nothing
 // here, a call rechecked when --host/--project-name were added.
 if (args.Length == 0 || (args[0] != "generate" && args[0] != "verify"))
 {
     Console.Error.WriteLine("usage: dotnetcqrs-codegen generate --input <path> --output <dir> [--host [--project-name <name>] [--dotnetcqrs-version <v> | --dotnetcqrs-project <path>]] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
-    Console.Error.WriteLine("       dotnetcqrs-codegen verify --input <path> [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
+    Console.Error.WriteLine("       dotnetcqrs-codegen verify --input <path> [--slice <id>] [--scenario <id>] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
     return 1;
 }
 
@@ -22,6 +22,8 @@ string? dotnetCqrsVersion = null;
 string? projectName = null;
 var architectures = new List<string>();
 var systemNames = new List<string>();
+string? slice = null;
+string? scenario = null;
 var host = false;
 var overrides = new Dictionary<string, string>();
 
@@ -44,6 +46,14 @@ for (var i = 1; i < args.Length; i++)
         case "--dotnetcqrs-version":
             if (i + 1 >= args.Length) { Console.Error.WriteLine("--dotnetcqrs-version requires a value"); return 1; }
             dotnetCqrsVersion = args[++i];
+            break;
+        case "--slice":
+            if (i + 1 >= args.Length) { Console.Error.WriteLine("--slice requires a value"); return 1; }
+            slice = args[++i];
+            break;
+        case "--scenario":
+            if (i + 1 >= args.Length) { Console.Error.WriteLine("--scenario requires a value"); return 1; }
+            scenario = args[++i];
             break;
         case "--host":
             host = true;
@@ -95,6 +105,11 @@ if (command == "generate" && dotnetCqrsProject is not null && dotnetCqrsVersion 
 if (command == "verify" && input is null)
 {
     Console.Error.WriteLine("--input is required");
+    return 1;
+}
+if (command == "generate" && (slice is not null || scenario is not null))
+{
+    Console.Error.WriteLine("--slice and --scenario are for verify");
     return 1;
 }
 if (architectures.Count == 0 && systemNames.Count > 0)
@@ -206,7 +221,8 @@ try
         return 0;
     }
 
-    var scenarioResults = await ScenarioVerifier.VerifyAsync(document, result);
+    var selected = new ScenarioSelection(slice, scenario).Apply(document);
+    var scenarioResults = await ScenarioVerifier.VerifyAsync(selected, result);
     return ScenarioReport.Print(scenarioResults, Console.Out);
 }
 catch (DocumentValidationException ex)

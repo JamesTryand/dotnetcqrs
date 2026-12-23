@@ -437,6 +437,11 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
         Assert.Contains("PASS [stateChange] place-order-slice/place-order-happy-path", verifyOutput);
         Assert.Contains("FAIL [stateView] order-status-slice/view-order-summary-after-placement", verifyOutput);
 
+        // one named scenario runs alone, so the known failure above is not in it
+        var (oneExit, oneOutput) = await RunAsync("dotnet", ["run", "--project", _scratchDir, "--no-build", "--", "--verify", "--scenario", "place-order-happy-path"]);
+        Assert.True(oneExit == 0, oneOutput);
+        Assert.DoesNotContain("view-order-summary-after-placement", oneOutput);
+
         // order-fulfillment.json has a field.pii value (order-placed.customerEmail), so the
         // host must refuse to start with no key service rather than fail on the first
         // request that touches PII.

@@ -263,7 +263,8 @@ public static class HostProjectGenerator
 
         // A baked-in self-test: `dotnet run -- --verify` re-maps the copied source
         // document (never the running host's own live state) and reports the document's
-        // declared scenarios against the code this same generation run just wrote.
+        // declared scenarios against the code this same generation run just wrote. --slice <id> and
+        // --scenario <id> after it run only what they name.
         b.AppendLine("if (args.Length > 0 && args[0] == \"--verify\")");
         b.AppendLine("{");
         b.AppendLine("    var verifyDocument = DocumentLoader.LoadFromFile(Path.Combine(AppContext.BaseDirectory, \"document.json\"));");
@@ -276,7 +277,10 @@ public static class HostProjectGenerator
         b.AppendLine("        },");
         b.AppendLine("    };");
         b.AppendLine("    var verifyMapped = DocumentMapper.Map(verifyDocument, verifyOptions);");
-        b.AppendLine("    var verifyResults = await ScenarioVerifier.VerifyAsync(verifyDocument, verifyMapped);");
+        b.AppendLine("    DotnetCqrs.Codegen.Model.Document verifySelected;");
+        b.AppendLine("    try { verifySelected = ScenarioSelection.Parse(args[1..]).Apply(verifyDocument); }");
+        b.AppendLine("    catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 1; }");
+        b.AppendLine("    var verifyResults = await ScenarioVerifier.VerifyAsync(verifySelected, verifyMapped);");
         b.AppendLine("    return ScenarioReport.Print(verifyResults, Console.Out);");
         b.AppendLine("}");
         b.AppendLine();
