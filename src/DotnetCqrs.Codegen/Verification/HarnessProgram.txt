@@ -74,10 +74,14 @@ static async Task<ScenarioResultDto> RunCommandScenarioAsync(CommandScenarioInpu
             if (scenario.Kind == "error")
                 return Result(scenario, passed: false, $"expected a refusal but the command was accepted and produced {produced.Count} event(s)");
 
+            // what it would append goes with every result from here: a link check publishes it
+            var appended = produced.Select(e => new ProducedEvent(e.Type, e.Data, e.Sequence)).ToList();
+            ScenarioResultDto Accepted(bool passed, string detail) => Result(scenario, passed, detail) with { Produced = appended };
+
             var got = produced.Select(e => e.Type).ToList();
             var want = scenario.ExpectedEventTypes;
             if (!got.SequenceEqual(want))
-                return Result(scenario, passed: false, $"expected [{string.Join(", ", want)}], got [{string.Join(", ", got)}]");
+                return Accepted(passed: false, $"expected [{string.Join(", ", want)}], got [{string.Join(", ", got)}]");
 
             // Each field a scenario's event names must equal what the generated code wrote (a field named null:
             // unset); a field it does not name is not compared. The same comparison a host's deciders get, so a
@@ -89,11 +93,11 @@ static async Task<ScenarioResultDto> RunCommandScenarioAsync(CommandScenarioInpu
                 if (expectedData[i] is not { } expectedJson) continue;
                 var actual = await ScenarioValueMatch.RevealAsync(JsonNode.Parse(produced[i].Data), kms, CancellationToken.None);
                 if (ScenarioValueMatch.Mismatch(JsonNode.Parse(expectedJson), actual, "") is { } mismatch)
-                    return Result(scenario, passed: false, $"{produced[i].Type}: {mismatch}");
+                    return Accepted(passed: false, $"{produced[i].Type}: {mismatch}");
             }
 
             // an empty then (schema 6.2.0) passes only here: accepted, and nothing recorded
-            return Result(scenario, passed: true, got.Count == 0 ? "accepted, nothing recorded" : $"would append {string.Join(", ", got)}");
+            return Accepted(passed: true, got.Count == 0 ? "accepted, nothing recorded" : $"would append {string.Join(", ", got)}");
         }
         catch (ChoiceByHandException)
         {
@@ -712,7 +716,7 @@ record ViewCallerInput(string SubjectId, string? Role);
 record ViewScopeInput(string Param, string ViaProjectionTypeName, string ViaTableName, string MatchParamToColumn, string SelectColumn, string FilterLocalColumn);
 record ViewFilterInput(string Param, string Field, string Kind,
     string? Mode = null, string? Normalize = null, int? MinPrefixLength = null, string? MatchClause = null, bool Hashed = false);
-record ScenarioResultDto(string SliceId, string ScenarioId, string Name, string Kind, bool Passed, bool Skipped, string Detail, bool ByHand = false);
+record ScenarioResultDto(string SliceId, string ScenarioId, string Name, string Kind, bool Passed, bool Skipped, string Detail, bool ByHand = false, List<ProducedEvent>? Produced = null);
 
 // Thrown by the stand-in for a hand-written outcome condition (schema 3.12.0 when: "hand").
 sealed class ChoiceByHandException() : Exception("the choice of outcome is hand-written");

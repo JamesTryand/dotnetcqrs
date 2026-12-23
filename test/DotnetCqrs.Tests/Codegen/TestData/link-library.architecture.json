@@ -1,0 +1,63 @@
+{
+  "architectureSchemaVersion": "0.4.0",
+  "id": "library",
+  "name": "Library",
+  "systems": {
+    "members": {
+      "name": "Members",
+      "document": {
+        "path": "link-members.json"
+      }
+    },
+    "lending": {
+      "name": "Lending",
+      "document": {
+        "path": "link-lending.json"
+      }
+    }
+  },
+  "edges": [
+    {
+      "id": "member-becomes-borrower",
+      "kind": "internal",
+      "from": {
+        "system": "members",
+        "event": "member-joined",
+        "version": 1
+      },
+      "to": {
+        "system": "lending",
+        "command": "register-borrower"
+      },
+      "targetId": "memberId",
+      "fields": {
+        "borrowerId": "memberId",
+        "branchId": "branchId",
+        "visits": "visits",
+        "cards": "cards"
+      }
+    },
+    {
+      "id": "member-move-moves-borrower",
+      "kind": "internal",
+      "from": {
+        "system": "members",
+        "event": "member-moved",
+        "version": 2
+      },
+      "to": {
+        "system": "lending",
+        "command": "move-borrower"
+      },
+      "targetId": "memberId",
+      "fields": {
+        "borrowerId": "memberId",
+        "branchId": "branchId"
+      },
+      "derived": {
+        "statedAt": "sequence"
+      }
+    }
+  ],
+  "flows": {}
+}

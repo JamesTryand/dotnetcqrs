@@ -1,0 +1,266 @@
+{
+  "eventModelingSchemaVersion": "6.4.0",
+  "id": "members",
+  "name": "Members",
+  "swimlanes": [
+    {
+      "id": "members",
+      "name": "Members",
+      "kind": "system"
+    }
+  ],
+  "events": {
+    "member-joined": {
+      "name": "Member Joined",
+      "swimlaneId": "members",
+      "aggregate": "member",
+      "public": {
+        "version": 1,
+        "fields": [
+          "memberId",
+          "branchId",
+          "visits",
+          "cards"
+        ]
+      },
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "visits",
+          "type": "integer"
+        },
+        {
+          "name": "cards",
+          "type": "custom",
+          "cardinality": "list",
+          "subfields": [
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    "member-moved": {
+      "name": "Member Moved",
+      "swimlaneId": "members",
+      "aggregate": "member",
+      "public": {
+        "version": 2,
+        "fields": [
+          "memberId",
+          "branchId"
+        ]
+      },
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "join-member": {
+      "name": "Join Member",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "visits",
+          "type": "integer"
+        },
+        {
+          "name": "cards",
+          "type": "custom",
+          "cardinality": "list",
+          "subfields": [
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    "move-member": {
+      "name": "Move Member",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "screens": {
+    "desk": {
+      "name": "Desk"
+    }
+  },
+  "slices": [
+    {
+      "id": "join",
+      "name": "Join",
+      "pattern": "stateChange",
+      "swimlaneId": "members",
+      "status": "created",
+      "screenId": "desk",
+      "commandId": "join-member",
+      "eventIds": [
+        "member-joined"
+      ],
+      "scenarios": [
+        {
+          "id": "a-member-joins",
+          "name": "A member joins",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "join-member",
+            "data": {
+              "memberId": "m1",
+              "branchId": "north",
+              "visits": 3,
+              "cards": [
+                {
+                  "kind": "books",
+                  "limit": 5
+                },
+                {
+                  "kind": "films"
+                }
+              ],
+              "note": "said at the desk, never sent"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "member-joined",
+                "data": {
+                  "memberId": "m1",
+                  "branchId": "north",
+                  "visits": 3,
+                  "cards": [
+                    {
+                      "kind": "books",
+                      "limit": 5
+                    },
+                    {
+                      "kind": "films"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "move",
+      "name": "Move",
+      "pattern": "stateChange",
+      "swimlaneId": "members",
+      "status": "created",
+      "screenId": "desk",
+      "commandId": "move-member",
+      "eventIds": [
+        "member-moved"
+      ],
+      "scenarios": [
+        {
+          "id": "a-member-moves",
+          "name": "A member moves branch",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "member-joined",
+              "data": {
+                "memberId": "m1",
+                "branchId": "north",
+                "visits": 3,
+                "cards": [
+                  {
+                    "kind": "books",
+                    "limit": 5
+                  },
+                  {
+                    "kind": "films"
+                  }
+                ]
+              }
+            }
+          ],
+          "when": {
+            "commandId": "move-member",
+            "data": {
+              "memberId": "m1",
+              "branchId": "south"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "member-moved",
+                "data": {
+                  "memberId": "m1",
+                  "branchId": "south"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

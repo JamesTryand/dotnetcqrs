@@ -7,14 +7,17 @@ using DotnetCqrs.Codegen.Verification;
 // Hand-rolled, not System.CommandLine: two subcommands, a few flags (some repeatable,
 // three host-only) is still small enough that a dependency buys nothing
 // here, a call rechecked when --host/--project-name were added.
-if (args.Length == 0 || (args[0] != "generate" && args[0] != "verify"))
+if (args.Length == 0 || (args[0] != "generate" && args[0] != "verify" && !(args[0] == "link" && args.Length > 1 && args[1] is "send" or "receive")))
 {
     Console.Error.WriteLine("usage: dotnetcqrs-codegen generate --input <path> --output <dir> [--host [--project-name <name>] [--dotnetcqrs-version <v> | --dotnetcqrs-project <path>]] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
     Console.Error.WriteLine("       dotnetcqrs-codegen verify --input <path> [--slice <id>] [--scenario <id>] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
+    Console.Error.WriteLine("       dotnetcqrs-codegen link send --input <sender> --architecture <coordinating document>... --out <messages.json> [--edge <id>]... [--system <id>]... [--aggregate-override <id>=<aggregate>]...");
+    Console.Error.WriteLine("       dotnetcqrs-codegen link receive --input <receiver> --architecture <coordinating document>... --in <messages.json> [--edge <id>]... [--system <id>]... [--aggregate-override <id>=<aggregate>]...");
     return 1;
 }
 
 var command = args[0];
+var sending = command == "link" && args[1] == "send";
 string? input = null;
 string? output = null;
 string? dotnetCqrsProject = null;
@@ -24,10 +27,12 @@ var architectures = new List<string>();
 var systemNames = new List<string>();
 string? slice = null;
 string? scenario = null;
+string? messagesPath = null;
+var onlyEdges = new List<string>();
 var host = false;
 var overrides = new Dictionary<string, string>();
 
-for (var i = 1; i < args.Length; i++)
+for (var i = command == "link" ? 2 : 1; i < args.Length; i++)
 {
     switch (args[i])
     {
@@ -46,6 +51,15 @@ for (var i = 1; i < args.Length; i++)
         case "--dotnetcqrs-version":
             if (i + 1 >= args.Length) { Console.Error.WriteLine("--dotnetcqrs-version requires a value"); return 1; }
             dotnetCqrsVersion = args[++i];
+            break;
+        case "--edge" when command == "link":
+            if (i + 1 >= args.Length) { Console.Error.WriteLine("--edge requires a value"); return 1; }
+            onlyEdges.Add(args[++i]);
+            break;
+        case "--out" when sending:
+        case "--in" when command == "link" && !sending:
+            if (i + 1 >= args.Length) { Console.Error.WriteLine($"{args[i]} requires a value"); return 1; }
+            messagesPath = args[++i];
             break;
         case "--slice":
             if (i + 1 >= args.Length) { Console.Error.WriteLine("--slice requires a value"); return 1; }
@@ -107,7 +121,12 @@ if (command == "verify" && input is null)
     Console.Error.WriteLine("--input is required");
     return 1;
 }
-if (command == "generate" && (slice is not null || scenario is not null))
+if (command == "link" && (input is null || messagesPath is null || architectures.Count == 0))
+{
+    Console.Error.WriteLine($"--input, --architecture and {(sending ? "--out" : "--in")} are required");
+    return 1;
+}
+if (command != "verify" && (slice is not null || scenario is not null))
 {
     Console.Error.WriteLine("--slice and --scenario are for verify");
     return 1;
@@ -124,6 +143,17 @@ try
 {
     var document = DocumentLoader.LoadFromFile(input!);
     var result = DocumentMapper.Map(document, new MappingOptions { AggregateOverrides = overrides });
+
+    if (command == "link")
+    {
+        var links = ArchitectureEdges.ForViews(architectures, systemNames, document, input!, overrides);
+        if (!sending)
+            return LinkCheck.Print(await LinkCheck.ReceiveAsync(document, links, LinkCheck.Read(File.ReadAllText(messagesPath!)),
+                d => ScenarioVerifier.VerifyAsync(d, result), onlyEdges), Console.Out);
+        var (messages, sent) = await LinkCheck.SendAsync(document, links, d => ScenarioVerifier.VerifyAsync(d, result), onlyEdges);
+        File.WriteAllText(messagesPath!, LinkCheck.Write(messages));
+        return LinkCheck.Print(sent, Console.Out);
+    }
 
     // Warnings are decisions taken on the document's behalf, not failures -- the
     // CLI prints and continues, never refuses, on a warning alone.

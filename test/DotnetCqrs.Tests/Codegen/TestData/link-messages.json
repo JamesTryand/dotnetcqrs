@@ -1,0 +1,36 @@
+[
+  {
+    "id": "a-member-joins-1",
+    "system": "members",
+    "event": "member-joined",
+    "version": 1,
+    "data": {
+      "branchId": "north",
+      "cards": [
+        {
+          "kind": "books",
+          "limit": 5
+        },
+        {
+          "kind": "films"
+        }
+      ],
+      "memberId": "m1",
+      "visits": 3
+    },
+    "correlationId": "a-member-joins-1",
+    "sequence": 1
+  },
+  {
+    "id": "a-member-moves-1",
+    "system": "members",
+    "event": "member-moved",
+    "version": 2,
+    "data": {
+      "branchId": "south",
+      "memberId": "m1"
+    },
+    "correlationId": "a-member-moves-1",
+    "sequence": 2
+  }
+]

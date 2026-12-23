@@ -108,9 +108,13 @@ internal static class HostScenarioRunner
             if (scenario.Kind == "error")
                 return Result(scenario, false, $"expected a refusal but the command was accepted and produced {produced.Count} event(s)");
 
+            // what it would append goes with every result from here: a link check publishes it
+            var appended = produced.Select(e => new ProducedEvent(e.Type, e.Data, e.Sequence)).ToList();
+            ScenarioResult Accepted(bool passed, string detail) => Result(scenario, passed, detail) with { Produced = appended };
+
             var got = produced.Select(e => e.Type).ToList();
             if (!got.SequenceEqual(scenario.ExpectedEventTypes))
-                return Result(scenario, false, $"expected [{string.Join(", ", scenario.ExpectedEventTypes)}], got [{string.Join(", ", got)}]");
+                return Accepted(false, $"expected [{string.Join(", ", scenario.ExpectedEventTypes)}], got [{string.Join(", ", got)}]");
 
             var expectedData = scenario.ExpectedEventData ?? [];
             for (var i = 0; i < expectedData.Count && i < produced.Count; i++)
@@ -118,10 +122,10 @@ internal static class HostScenarioRunner
                 if (expectedData[i] is not { } expectedJson) continue;
                 var actual = await ScenarioValueMatch.RevealAsync(JsonNode.Parse(produced[i].Data), kms, ct);
                 if (ScenarioValueMatch.Mismatch(JsonNode.Parse(expectedJson), actual, "") is { } mismatch)
-                    return Result(scenario, false, $"{produced[i].Type}: {mismatch}");
+                    return Accepted(false, $"{produced[i].Type}: {mismatch}");
             }
             // an empty then (schema 6.2.0) passes only here: accepted, and nothing recorded
-            return Result(scenario, true, got.Count == 0 ? "accepted, nothing recorded" : $"would append {string.Join(", ", got)}");
+            return Accepted(true, got.Count == 0 ? "accepted, nothing recorded" : $"would append {string.Join(", ", got)}");
         }
         catch (Exception ex)
         {

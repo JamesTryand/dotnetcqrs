@@ -20,4 +20,12 @@ public sealed record ScenarioResult(
     bool Passed,
     bool Skipped,
     string Detail,
-    bool ByHand = false);
+    bool ByHand = false)
+{
+    /// <summary>What an accepted command would append, as its stream would hold it (the sequence counts on from the
+    /// given events); null when it was refused, not run, or its outcome is a hand hook's.</summary>
+    public IReadOnlyList<ProducedEvent>? Produced { get; init; }
+}
+
+/// <summary>One event a scenario's command would append.</summary>
+public sealed record ProducedEvent(string Type, string Data, long Sequence);

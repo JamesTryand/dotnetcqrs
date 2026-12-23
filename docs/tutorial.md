@@ -699,6 +699,29 @@ scenarios and `--scenario <id>` one scenario (either takes the exact name too),
 on both commands. A name the document doesn't have is an error, never a run of
 nothing. A host whose `Program.cs` was generated before this option passes
 `ScenarioSelection.Parse(args[1..]).Apply(document)` to `VerifyAsync` to get it.
+
+A link between two systems is tested in code only too, one end at a time, with
+no server or carrier:
+
+```sh
+dotnetcqrs-codegen link send --input sender.json --architecture links.architecture.json \
+    --out messages.json --edge member-becomes-borrower
+dotnetcqrs-codegen link receive --input receiver.json --architecture links.architecture.json \
+    --in messages.json --edge member-becomes-borrower
+```
+
+`send` runs the sender's scenarios that record the edge's event and writes each
+event as the message it is published as. `receive` turns each message into the
+edge's command, checks its values against the command's declared fields, and
+decides it from the given events of each of the receiver's own `stateChange`
+scenarios of that command: one of them must record the kinds of event its
+scenario says. Without `--edge`, every edge at that end is checked. The file is
+a JSON array of `edgeMessage`, which pocketcqrs's `schema link` reads and
+writes too, so either end may be a pocketcqrs system. The command runs the
+generated code; a host checks its own deciders from a test, passing
+`LinkCheck.SendAsync` or `ReceiveAsync` the `VerifyAsync` call with its
+`HostDeciders` (`LinkCheckTests.cs`).
+
 `test/DotnetCqrs.Tests/Codegen/ScenarioVerifierTests.cs` is a full worked
 call site. It's how the `status`-column gap above was originally found:
 the document's own view scenario expects `"status": "placed"`, the verifier

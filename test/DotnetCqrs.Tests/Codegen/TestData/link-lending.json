@@ -1,0 +1,239 @@
+{
+  "eventModelingSchemaVersion": "6.4.0",
+  "id": "lending",
+  "name": "Lending",
+  "swimlanes": [
+    {
+      "id": "lending",
+      "name": "Lending",
+      "kind": "system"
+    }
+  ],
+  "events": {
+    "borrower-registered": {
+      "name": "Borrower Registered",
+      "swimlaneId": "lending",
+      "aggregate": "borrower",
+      "fields": [
+        {
+          "name": "borrowerId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "visits",
+          "type": "integer"
+        },
+        {
+          "name": "cards",
+          "type": "custom",
+          "cardinality": "list",
+          "subfields": [
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    "borrower-moved": {
+      "name": "Borrower Moved",
+      "swimlaneId": "lending",
+      "aggregate": "borrower",
+      "fields": [
+        {
+          "name": "borrowerId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "statedAt",
+          "type": "integer"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "register-borrower": {
+      "name": "Register Borrower",
+      "aggregate": "borrower",
+      "public": {
+        "version": 1
+      },
+      "fields": [
+        {
+          "name": "borrowerId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "visits",
+          "type": "integer"
+        },
+        {
+          "name": "cards",
+          "type": "custom",
+          "cardinality": "list",
+          "subfields": [
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    "move-borrower": {
+      "name": "Move Borrower",
+      "aggregate": "borrower",
+      "public": {
+        "version": 1
+      },
+      "fields": [
+        {
+          "name": "borrowerId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "branchId",
+          "type": "string"
+        },
+        {
+          "name": "statedAt",
+          "type": "integer"
+        }
+      ]
+    }
+  },
+  "slices": [
+    {
+      "id": "register",
+      "name": "Register a borrower",
+      "pattern": "stateChange",
+      "swimlaneId": "lending",
+      "status": "created",
+      "commandId": "register-borrower",
+      "eventIds": [
+        "borrower-registered"
+      ],
+      "scenarios": [
+        {
+          "id": "a-borrower-registers",
+          "name": "A borrower is registered",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "register-borrower",
+            "data": {
+              "borrowerId": "b9",
+              "branchId": "east",
+              "visits": 1,
+              "cards": [
+                {
+                  "kind": "books",
+                  "limit": 1
+                }
+              ]
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "borrower-registered",
+                "data": {
+                  "borrowerId": "b9",
+                  "branchId": "east",
+                  "visits": 1,
+                  "cards": [
+                    {
+                      "kind": "books",
+                      "limit": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "move",
+      "name": "Move a borrower",
+      "pattern": "stateChange",
+      "swimlaneId": "lending",
+      "status": "created",
+      "commandId": "move-borrower",
+      "eventIds": [
+        "borrower-moved"
+      ],
+      "scenarios": [
+        {
+          "id": "a-borrower-moves",
+          "name": "A borrower moves branch",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "borrower-registered",
+              "data": {
+                "borrowerId": "b9",
+                "branchId": "east",
+                "visits": 1,
+                "cards": [
+                  {
+                    "kind": "books",
+                    "limit": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "when": {
+            "commandId": "move-borrower",
+            "data": {
+              "borrowerId": "b9",
+              "branchId": "west",
+              "statedAt": 2
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "borrower-moved",
+                "data": {
+                  "borrowerId": "b9",
+                  "branchId": "west",
+                  "statedAt": 2
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

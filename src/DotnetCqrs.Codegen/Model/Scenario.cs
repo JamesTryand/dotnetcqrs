@@ -12,7 +12,12 @@ namespace DotnetCqrs.Codegen.Model;
 /// switch on exactly this shape.
 /// </summary>
 [JsonConverter(typeof(ScenarioConverter))]
-public abstract record Scenario(string Id, string Name, IReadOnlyList<EventRef> Given);
+public abstract record Scenario(string Id, string Name, IReadOnlyList<EventRef> Given)
+{
+    /// <summary>When set, the stream a command scenario runs on, whatever id its given events carry: a link's message
+    /// names its own (<see cref="Verification.LinkCheck"/>). Never read from a document.</summary>
+    internal string? Stream { get; init; }
+}
 
 public sealed record StateChangeScenario(string Id, string Name, IReadOnlyList<EventRef> Given, CommandRef When, EventsThen Then)
     : Scenario(Id, Name, Given);

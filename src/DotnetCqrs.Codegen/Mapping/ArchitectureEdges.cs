@@ -13,7 +13,15 @@ public sealed record EdgeExampleResult(string Edge, string Name, bool Passed, st
 /// publishes for edges out of it, and how the edges' examples went.</summary>
 public sealed record SystemEdges(
     string Architecture, string System, IReadOnlyList<EdgeIn> In, IReadOnlyList<EdgeOut> Out,
-    IReadOnlyList<EdgeExampleResult> Examples);
+    IReadOnlyList<EdgeExampleResult> Examples)
+{
+    /// <summary>Each internal edge that starts in this system: which published event each needs
+    /// (<see cref="Verification.LinkCheck.SendAsync"/>).</summary>
+    public IReadOnlyList<EdgeFrom> From { get; init; } = [];
+}
+
+/// <summary>One internal edge out of a system: the public event it starts from.</summary>
+public sealed record EdgeFrom(string Id, string Event, int Version);
 
 /// <summary>
 /// Reads a coordinating document (eventmodelschema's architecture.schema.json, 0.2.0) for one system, as pocketcqrs's
@@ -83,6 +91,7 @@ public static class ArchitectureEdges
         // publishes (schema 6.2.0), those, and an edge may read only those: the system's own document says what leaves
         // it, so a link in another document can rely on them. Otherwise only the fields some edge from it here maps.
         var outs = new SortedDictionary<(string Event, int Version), SortedSet<string>>();
+        var starts = new List<EdgeFrom>();
         void Publish(string edgeId, string evId, EventDef ev, string f, SortedSet<string> set)
         {
             var field = ev.Fields?.FirstOrDefault(x => x.Name == f);
@@ -105,6 +114,7 @@ public static class ArchitectureEdges
                 Refuse(id, $"event \"{evId}\" is not public at version {version} here");
                 continue;
             }
+            starts.Add(new EdgeFrom(id, evId, version));
             var listed = ev.Public.Fields;
             if (!outs.TryGetValue((evId, version), out var set))
             {
@@ -231,7 +241,7 @@ public static class ArchitectureEdges
             }
         }
         if (report.Errors.Count > 0) throw new DocumentMappingException(report);
-        return new SystemEdges(archId, document.Id, ins, outList, examples);
+        return new SystemEdges(archId, document.Id, ins, outList, examples) { From = starts };
     }
 
     /// <summary>
@@ -255,6 +265,7 @@ public static class ArchitectureEdges
         var inFrom = new Dictionary<string, (EdgeIn Edge, string View)>(StringComparer.Ordinal);
         var outs = new SortedDictionary<(string Event, int Version), (string EventType, SortedSet<string> Fields)>();
         var examples = new List<EdgeExampleResult>();
+        var starts = new List<EdgeFrom>();
         var report = new MappingReport();
         for (var i = 0; i < architecturePaths.Count; i++)
         {
@@ -280,12 +291,13 @@ public static class ArchitectureEdges
                 known.Fields.UnionWith(o.Fields);
             }
             examples.AddRange(se.Examples);
+            starts.AddRange(se.From.Except(starts));
         }
         if (report.Errors.Count > 0) throw new DocumentMappingException(report);
         var outList = outs.Select(kv => new EdgeOut(kv.Value.EventType, document.Id, kv.Key.Event, kv.Key.Version,
             kv.Value.Fields.ToList())).ToList();
         return new SystemEdges(string.Join(", ", ids), document.Id,
-            ins.OrderBy(e => e.Id, StringComparer.Ordinal).ToList(), outList, examples);
+            ins.OrderBy(e => e.Id, StringComparer.Ordinal).ToList(), outList, examples) { From = starts };
     }
 
     static bool SameEdge(EdgeIn a, EdgeIn b) =>

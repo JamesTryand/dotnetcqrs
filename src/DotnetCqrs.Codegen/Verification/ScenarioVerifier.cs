@@ -206,6 +206,7 @@ public static class ScenarioVerifier
             }
             streamId = target!;
         }
+        if (scenario.Stream is { } named) streamId = named;
 
         // The read models the command's authorization reads, built from every given event (a read model is
         // cross-cutting), each keyed for its own projection, as a view scenario's are.
@@ -508,7 +509,7 @@ public static class ScenarioVerifier
             if (!File.Exists(outputPath))
                 throw new InvalidOperationException("scenario verification harness wrote no results");
             var dtos = JsonSerializer.Deserialize<List<HarnessResultDto>>(await File.ReadAllTextAsync(outputPath, ct))!;
-            return dtos.Select(r => new ScenarioResult(r.SliceId, r.ScenarioId, r.Name, r.Kind, r.Passed, r.Skipped, r.Detail, r.ByHand)).ToList();
+            return dtos.Select(r => new ScenarioResult(r.SliceId, r.ScenarioId, r.Name, r.Kind, r.Passed, r.Skipped, r.Detail, r.ByHand) { Produced = r.Produced }).ToList();
         }
         finally
         {
@@ -517,7 +518,7 @@ public static class ScenarioVerifier
         }
     }
 
-    private sealed record HarnessResultDto(string SliceId, string ScenarioId, string Name, string Kind, bool Passed, bool Skipped, string Detail, bool ByHand = false);
+    private sealed record HarnessResultDto(string SliceId, string ScenarioId, string Name, string Kind, bool Passed, bool Skipped, string Detail, bool ByHand = false, List<ProducedEvent>? Produced = null);
 
     private static string ReadEmbeddedHarness()
     {
