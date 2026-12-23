@@ -173,15 +173,15 @@
     }
   },
   "hotspots": {
-    "renamed-shown-only": {
-      "note": "On purpose: nothing else follows a new name.",
+    "no-scenario-yet": {
+      "note": "On purpose: what puts a shop on sale waits for the question, so its scenario is written with the answer.",
       "target": {
         "kind": "element",
         "elementType": "event",
-        "elementId": "shop-renamed"
+        "elementId": "shop-put-on-sale"
       },
       "settles": [
-        "nothing-follows"
+        "event-no-scenario-shows-recorded"
       ],
       "resolved": true,
       "decided": "2026-12-23"

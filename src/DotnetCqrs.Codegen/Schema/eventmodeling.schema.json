@@ -1429,7 +1429,7 @@
         "target": { "$ref": "#/$defs/hotspotTarget" },
         "resolved": { "type": "boolean" },
         "settles": {
-          "description": "Since 6.5.0: the kinds of finding this answers about its target (a checker's own names, such as nothing-records), so that each is reported once and not again. A finding of another kind about the same target is still reported.",
+          "description": "Since 6.5.0: the kinds of finding this answers about its target (a checker's own names, such as event-nothing-records), so that each is reported once and not again. A finding of another kind about the same target is still reported.",
           "type": "array",
           "items": { "$ref": "#/$defs/id" },
           "minItems": 1,

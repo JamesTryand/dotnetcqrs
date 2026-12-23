@@ -31,7 +31,7 @@ public class QuestionTests
         Assert.Equal(["shop-opened", "shop-renamed", "shop-put-on-sale"], doc.ReadModels!["shops"].BuiltFromEventIds);
         Assert.Equal(["payment-interface-attached"], doc.OpenQuestions);
         Assert.IsType<FieldHotspotTarget>(doc.Hotspots!["name-is-free-text"].Target);
-        Assert.Equal(["nothing-follows"], doc.Hotspots["renamed-shown-only"].Settles);
+        Assert.Equal(["event-no-scenario-shows-recorded"], doc.Hotspots["no-scenario-yet"].Settles);
     }
 
     [Fact(Timeout = 120000)]
