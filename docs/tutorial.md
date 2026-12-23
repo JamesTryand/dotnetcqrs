@@ -706,6 +706,15 @@ without it, and prints a warning naming both; the rest is generated and verified
 events that took its place, and naming the question anywhere is an error. `dotnetcqrs-codegen verify --release` fails
 while one is open: an unfinished flow is stopped there, never in running code.
 
+An automation can send its command once for every matching row of a read model (schema 6.5.0 `forEach`): "when a club
+closes, end every membership of that club". `match` pairs a row's field with the trigger's, and `targetIdField` is then a
+field of the row. The generated reactor (`IRowReactor`, `ForEachRows`) makes the rows from the events before the
+trigger, by the read model's own rules, and never reads the read model, which lags. It is refused over a read model with
+personal data, a hand-written projection or `rowsPerListItem`, and over a row field that is worked out (a toggle, count or
+sum). A scenario of kind `automation` lists every command sent for its last given event; `verify` checks it. An
+automation with only such scenarios may send a command another slice already defines, if its `resultEventIds` are that
+slice's `eventIds`.
+
 A link between two systems is tested in code only too, one end at a time, with
 no server or carrier:
 

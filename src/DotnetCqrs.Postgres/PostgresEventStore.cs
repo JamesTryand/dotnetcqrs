@@ -250,6 +250,25 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<Event>> EventsBeforeAsync(IReadOnlyCollection<string> types, long before, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
+            FROM events WHERE position < @before AND type = ANY(@types) ORDER BY position
+            """;
+        command.Parameters.AddWithValue("@before", before);
+        command.Parameters.AddWithValue("@types", types.ToArray());
+
+        var results = new List<Event>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            results.Add(ReadEvent(reader));
+        return results;
+    }
+
+    /// <inheritdoc/>
     public async Task<long?> HeadPositionAsync(CancellationToken ct = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(ct);

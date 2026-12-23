@@ -48,6 +48,7 @@ public static class ScenarioVerifier
         var results = new List<ScenarioResult>();
         var commandScenarios = new List<CommandScenarioInput>();
         var viewScenarios = new List<ViewScenarioInput>();
+        var automationScenarios = new List<AutomationScenarioInput>();
 
         foreach (var slice in document.Slices)
         {
@@ -67,14 +68,17 @@ public static class ScenarioVerifier
                     case StateViewScenario viewScenario:
                         BuildViewScenario(document, index, slice, viewScenario, results, viewScenarios);
                         break;
+                    case AutomationScenario automationScenario:
+                        BuildAutomationScenario(document, index, mapped.Domains, (AutomationSlice)slice, automationScenario, results, automationScenarios);
+                        break;
                 }
             }
         }
 
-        if (commandScenarios.Count == 0 && viewScenarios.Count == 0)
+        if (commandScenarios.Count == 0 && viewScenarios.Count == 0 && automationScenarios.Count == 0)
             return results;
 
-        var harnessResults = await RunHarnessAsync(commandScenarios, viewScenarios, mapped.Domains, ct);
+        var harnessResults = await RunHarnessAsync(commandScenarios, viewScenarios, automationScenarios, mapped.Domains, ct);
         results.AddRange(harnessResults);
         return results;
     }
@@ -91,6 +95,7 @@ public static class ScenarioVerifier
         var results = new List<ScenarioResult>();
         var commandScenarios = new List<CommandScenarioInput>();
         var viewScenarios = new List<ViewScenarioInput>();
+        var automationScenarios = new List<AutomationScenarioInput>();
         foreach (var slice in document.Slices)
             foreach (var scenario in slice.Scenarios)
             {
@@ -108,12 +113,15 @@ public static class ScenarioVerifier
                     else
                         BuildViewScenario(document, index, slice, viewScenario, results, viewScenarios);
                 }
+                // What an automation sends is generated, not the host's: it runs against the generated reactor.
+                else if (scenario is AutomationScenario automationScenario)
+                    BuildAutomationScenario(document, index, mapped.Domains, (AutomationSlice)slice, automationScenario, results, automationScenarios);
             }
 
         foreach (var scenario in commandScenarios)
             results.Add(await HostScenarioRunner.RunAsync(scenario, host, ct));
-        if (viewScenarios.Count > 0)
-            results.AddRange(await RunHarnessAsync([], viewScenarios, mapped.Domains, ct));
+        if (viewScenarios.Count > 0 || automationScenarios.Count > 0)
+            results.AddRange(await RunHarnessAsync([], viewScenarios, automationScenarios, mapped.Domains, ct));
         return results;
     }
 
@@ -122,6 +130,7 @@ public static class ScenarioVerifier
         StateChangeScenario => "stateChange",
         ErrorScenario => "error",
         StateViewScenario => "stateView",
+        AutomationScenario => "automation",
         _ => "unknown",
     };
 
@@ -193,7 +202,18 @@ public static class ScenarioVerifier
         // simply not replayed (the harness doesn't need to know they existed).
         var (own, _) = SplitGiven(index, aggregate, scenario.Given);
         var streamId = StreamId(document, scenario.Given);
-        if (slice is AutomationSlice automation)
+        if (slice is AutomationSlice { ForEach: not null } each)
+        {
+            // The rows name the streams, not the trigger: the scenario's own command says which.
+            streamId = StringField(payload, each.TargetIdField ?? "");
+            if (streamId.Length == 0)
+            {
+                results.Add(new ScenarioResult(slice.Id, scenario.Id, scenario.Name, KindOf(scenario), Passed: false, Skipped: false,
+                    $"the command gives no {each.TargetIdField}: it names the stream it goes to"));
+                return;
+            }
+        }
+        else if (slice is AutomationSlice automation)
         {
             // The command goes where the trigger's targetIdField says (schema 5.0.0), so that is the stream the
             // scenario runs on, and a command naming any other id is the model's mistake. Without this check every
@@ -358,6 +378,33 @@ public static class ScenarioVerifier
             access, caller));
     }
 
+    /// <summary>Schema 6.5.0: what the slice's reactor sends for the last given event, the earlier ones being its
+    /// history. Each given event is on its own stream, as a view scenario's is.</summary>
+    private static void BuildAutomationScenario(
+        Document document, GeneratedIndex index, IReadOnlyList<Domain.Domain> domains, AutomationSlice slice, AutomationScenario scenario,
+        List<ScenarioResult> results, List<AutomationScenarioInput> automationScenarios)
+    {
+        var reactorName = DocumentMapper.ReactorName(slice);
+        var domain = domains.FirstOrDefault(d => d.Reactors.Any(r => r.Name == reactorName));
+        if (domain is null)
+        {
+            results.Add(new ScenarioResult(slice.Id, scenario.Id, scenario.Name, "automation", Passed: false, Skipped: true,
+                "no reaction is generated for this automation (its source sends the command)"));
+            return;
+        }
+        var reactor = domain.Reactors.First(r => r.Name == reactorName);
+        var idFieldName = slice.ForEach is { } forEach ? ReadModelIdFieldName(document, forEach.ReadModelId) : null;
+        var sharedDefault = StreamId(document, scenario.Given);
+        automationScenarios.Add(new AutomationScenarioInput(
+            slice.Id, scenario.Id, scenario.Name,
+            $"Generated.{GenerationSupport.ExportName(domain.Aggregate)}.{GenerationSupport.ExportName(reactorName)}Reactor",
+            scenario.Given.Select(g => new StreamEventInput(
+                index.EventAggregate.GetValueOrDefault(g.EventId, domain.Aggregate), GivenStream(document, g, idFieldName, sharedDefault),
+                index.EventType.GetValueOrDefault(g.EventId, g.EventId), g.Data?.GetRawText() ?? "{}")).ToList(),
+            scenario.Then.Commands.Select(c => new SentCommandInput(
+                reactor.Aggregate, reactor.Command, StringField(c.Data, slice.TargetIdField ?? ""), c.Data?.GetRawText())).ToList()));
+    }
+
     private static readonly IReadOnlyDictionary<string, string> EmptyPiiFields = new Dictionary<string, string>();
 
     /// <summary>The schema field a read model itself declares <c>idAttribute: true</c>
@@ -482,7 +529,7 @@ public static class ScenarioVerifier
     }
 
     private static async Task<IReadOnlyList<ScenarioResult>> RunHarnessAsync(
-        List<CommandScenarioInput> commandScenarios, List<ViewScenarioInput> viewScenarios,
+        List<CommandScenarioInput> commandScenarios, List<ViewScenarioInput> viewScenarios, List<AutomationScenarioInput> automationScenarios,
         IReadOnlyList<Domain.Domain> domains, CancellationToken ct)
     {
         // The harness still reads its input and writes its results as files (args[0], args[1]),
@@ -493,7 +540,7 @@ public static class ScenarioVerifier
         {
             var inputPath = Path.Combine(workDir, "input.json");
             var outputPath = Path.Combine(workDir, "output.json");
-            await File.WriteAllTextAsync(inputPath, JsonSerializer.Serialize(new HarnessInput(commandScenarios, viewScenarios)), ct);
+            await File.WriteAllTextAsync(inputPath, JsonSerializer.Serialize(new HarnessInput(commandScenarios, viewScenarios, automationScenarios)), ct);
 
             // The command authorization too: a command scenario runs it before the decider.
             var authorization = CommandAuthorizationGenerator.Generate(domains);

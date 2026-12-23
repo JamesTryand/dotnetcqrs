@@ -10,7 +10,24 @@ namespace DotnetCqrs.Codegen.Verification;
 /// </summary>
 public sealed record HarnessInput(
     IReadOnlyList<CommandScenarioInput> CommandScenarios,
-    IReadOnlyList<ViewScenarioInput> ViewScenarios);
+    IReadOnlyList<ViewScenarioInput> ViewScenarios,
+    IReadOnlyList<AutomationScenarioInput>? AutomationScenarios = null);
+
+/// <summary>An automation scenario (schema 6.5.0): the reactor, the events up to the one it reacts to, and every command
+/// it should send, in any order.</summary>
+public sealed record AutomationScenarioInput(
+    string SliceId,
+    string ScenarioId,
+    string Name,
+    string ReactorTypeName, // e.g. "Generated.Club.EndOnCloseReactor"
+    IReadOnlyList<StreamEventInput> Given,
+    IReadOnlyList<SentCommandInput> Expected);
+
+public sealed record StreamEventInput(string Aggregate, string StreamId, string Type, string Data);
+
+/// <summary>A command an automation should send: <c>StreamId</c> is empty when the scenario names none, and <c>Data</c>
+/// (raw JSON) null when it gives none; neither is then compared.</summary>
+public sealed record SentCommandInput(string Aggregate, string Command, string StreamId, string? Data);
 
 public sealed record GivenEventInput(string Type, string Data);
 

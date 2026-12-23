@@ -382,4 +382,24 @@ public sealed class Reactor
     /// derived, so a redelivery reaches the same stream, where the registry skips a reaction already
     /// applied.</summary>
     public required string IdField { get; init; }
+
+    /// <summary>Schema 6.5.0 <c>forEach</c>: one command for every matching row; <see cref="IdField"/> is then a row's
+    /// field, not the event's. Null: one command per event.</summary>
+    public ForEach? ForEach { get; init; }
+}
+
+/// <summary>Schema 6.5.0 <c>forEach</c>: which rows of a read model an automation sends its command for, and where the
+/// command's fields come from.</summary>
+public sealed class ForEach
+{
+    public required string Collection { get; init; }
+
+    /// <summary>Each row field and the trigger's field it must equal.</summary>
+    public required IReadOnlyList<(string Row, string Event)> Match { get; init; }
+
+    public required IReadOnlyList<string> FromRow { get; init; }
+    public required IReadOnlyList<string> FromEvent { get; init; }
+
+    /// <summary>The read model the rows follow, set once the read models are mapped.</summary>
+    public ReadModel? Rows { get; set; }
 }

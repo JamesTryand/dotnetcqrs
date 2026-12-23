@@ -46,6 +46,9 @@ public sealed class DocumentMapper
     // own-stream event (see its doc comment).
     private HashSet<string> _endsStreamEvents = [];
 
+    // The forEach automations, whose rows wait for the read models to be mapped.
+    private readonly List<(string SliceId, string ReadModelId, Domain.ForEach ForEach)> _forEach = [];
+
     private DocumentMapper(Document document, MappingOptions options, MappingReport report)
     {
         _document = document;
@@ -75,6 +78,7 @@ public sealed class DocumentMapper
 
         MapSlices();
         MapReadModels();
+        MapForEachRows();
         CheckRefusals();
         if (_report.HasErrors) throw new DocumentMappingException(_report);
 
@@ -219,6 +223,16 @@ public sealed class DocumentMapper
                 CheckOutcomes(s.Id, "resultEventIds", s.ResultEventIds, s.Outcomes);
                 if (!string.IsNullOrEmpty(s.ReadModelId) && !ReadModelExists(s.ReadModelId))
                     _report.Error($"slice \"{s.Id}\" references read model \"{s.ReadModelId}\", which does not exist");
+                if (s.ForEach is { } forEach && !ReadModelExists(forEach.ReadModelId))
+                    _report.Error($"slice \"{s.Id}\": forEach references read model \"{forEach.ReadModelId}\", which does not exist");
+                foreach (var a in s.Scenarios.OfType<AutomationScenario>())
+                {
+                    if (a.Given.Count == 0 || !s.TriggerEventIds.Contains(a.Given[^1].EventId))
+                        _report.Error($"scenario \"{a.Id}\": the last event an automation scenario gives must be one of its " +
+                            $"triggers ({string.Join(", ", s.TriggerEventIds)})");
+                    foreach (var c in a.Then.Commands.Where(c => c.CommandId != s.CommandId))
+                        _report.Error($"scenario \"{a.Id}\" expects command \"{c.CommandId}\", but the automation sends \"{s.CommandId}\"");
+                }
                 break;
         }
 
@@ -383,7 +397,7 @@ public sealed class DocumentMapper
         if (!TryGetCommand(slice.CommandId, out var cmd)) return;
         var (aggregate, ok) = AggregateFor("command", slice.CommandId, cmd.Aggregate);
         if (!ok) return;
-        if (!CheckTarget(slice, slice.CommandId, cmd)) return;
+        if (!(slice.ForEach is { } forEach ? CheckForEach(slice, forEach, cmd) : CheckTarget(slice, slice.CommandId, cmd))) return;
         CommandDef? gaveUpCmd = null;
         if (slice.Effect is { } effect)
         {
@@ -432,8 +446,22 @@ public sealed class DocumentMapper
         var target = GetOrCreateDomain(aggregate);
         var hasCreate = crossAggregate && HasCreateEvidence(slice, aggregate);
         var isCreate = hasCreate && !HasUpdateEvidence(slice, aggregate);
-        target.Commands.Add(BuildCommand(aggregate, slice.CommandId, cmd, slice.ResultEventIds, isCreate, requiresExisting: !hasCreate,
-            canBeginAgain: isCreate && HasBeginAgainEvidence(slice, aggregate), sliceId: slice.Id, outcomes: slice.Outcomes));
+        if (DefinedBy(slice) is { } definer)
+        {
+            // Another slice defines the command (a person sends it too): the automation only sends it, so it may not say
+            // otherwise what it records.
+            if (!definer.EventIds.ToHashSet().SetEquals(slice.ResultEventIds))
+            {
+                _report.Error($"automation \"{slice.Id}\" sends \"{slice.CommandId}\", which slice \"{definer.Id}\" defines, but its " +
+                    $"resultEventIds ({string.Join(", ", slice.ResultEventIds)}) are not that slice's eventIds ({string.Join(", ", definer.EventIds)})");
+                return;
+            }
+        }
+        else
+        {
+            target.Commands.Add(BuildCommand(aggregate, slice.CommandId, cmd, slice.ResultEventIds, isCreate, requiresExisting: !hasCreate,
+                canBeginAgain: isCreate && HasBeginAgainEvidence(slice, aggregate), sliceId: slice.Id, outcomes: slice.Outcomes));
+        }
         if (slice.Effect is { } fx && gaveUpCmd is not null)
         {
             // the answer and the give-up are alternatives: either may begin the stream, guarded alike, so whichever
@@ -469,13 +497,126 @@ public sealed class DocumentMapper
         // a field.
         var reactor = new Reactor
         {
-            Name = Names.LowerFirst(Names.SanitizeName(Names.TypeName(slice.Name, slice.Id))),
+            Name = ReactorName(slice),
             Aggregate = aggregate,
             Command = CommandName(slice.CommandId),
             IdField = Names.SanitizeName(slice.TargetIdField!),
+            ForEach = MapForEach(slice, cmd),
         };
         reactor.On.AddRange(triggers);
         GetOrCreateDomain(source).Reactors.Add(reactor);
+    }
+
+    internal static string ReactorName(AutomationSlice slice) =>
+        Names.LowerFirst(Names.SanitizeName(Names.TypeName(slice.Name, slice.Id)));
+
+    /// <summary>The stateChange slice that already defines the command an automation sends, when the automation says
+    /// nothing of its own about it: no scenario of the command, no outcomes, no call out. One that does say something
+    /// still defines the command itself, as before.</summary>
+    private StateChangeSlice? DefinedBy(AutomationSlice slice) =>
+        slice.Effect is not null || slice.Outcomes is { Count: > 0 } || slice.Scenarios.Any(s => s is not AutomationScenario)
+            ? null
+            : _document.Slices.OfType<StateChangeSlice>().FirstOrDefault(s => s.CommandId == slice.CommandId);
+
+    /// <summary>Refuses a <c>forEach</c> (schema 6.5.0) whose rows a reactor can't make or whose fields don't line up: the
+    /// target and each match field are the row's, what they equal is on every trigger, and each command field comes from
+    /// the row or else the trigger, of the same type.</summary>
+    private bool CheckForEach(AutomationSlice slice, ForEachDef forEach, CommandDef cmd)
+    {
+        var ok = true;
+        void Fail(string what)
+        {
+            _report.Error($"automation \"{slice.Id}\": forEach {what}");
+            ok = false;
+        }
+
+        var (rmId, target) = (forEach.ReadModelId, slice.TargetIdField ?? "");
+        var rm = _document.ReadModels![rmId];
+        var rowFields = rm.Fields ?? [];
+        var commandFields = cmd.Fields ?? [];
+        Model.Field? OnTrigger(string eventId, string name) =>
+            _document.Events?.GetValueOrDefault(eventId)?.Fields?.FirstOrDefault(f => f.Name == name);
+
+        if (rm.Projection == "hand")
+            Fail($"over read model \"{rmId}\", whose projection is hand-written: its rows can't be made from its declarations");
+        if (rm.RowsPerListItem is not null)
+            Fail($"over read model \"{rmId}\", which has rowsPerListItem: not supported");
+        foreach (var f in rowFields.Where(f => f.Pii == true))
+            Fail($"over read model \"{rmId}\", whose \"{f.Name}\" is personal data: name a read model of ids only");
+        var used = forEach.Match.Keys.Append(target).Concat(commandFields.Select(f => f.Name)).ToHashSet();
+        foreach (var f in rowFields.Where(f => used.Contains(f.Name) && f.Derivation is not (null or Model.ByEventDerivation)))
+            Fail($"uses \"{f.Name}\" of read model \"{rmId}\", which is worked out rather than copied from an event");
+
+        var rowTarget = rowFields.FirstOrDefault(f => f.Name == target);
+        if (rowTarget is null)
+            Fail($"needs its targetIdField \"{target}\" to be a field of read model \"{rmId}\"");
+        else if (Shape(rowTarget) != "string")
+            Fail($"needs its targetIdField \"{target}\" to be a single string on read model \"{rmId}\", not {Shape(rowTarget)}");
+        if (!commandFields.Any(f => f.Name == target && f.IdAttribute == true))
+            Fail($"needs command \"{slice.CommandId}\" to declare \"{target}\" with idAttribute: true, the identity of the stream it acts on");
+        if (forEach.Match.Count == 0)
+            Fail($"matches nothing: pair at least one field of \"{rmId}\" with the trigger's");
+
+        foreach (var (rowField, eventField) in forEach.Match.OrderBy(m => m.Key, StringComparer.Ordinal))
+        {
+            if (rowFields.FirstOrDefault(f => f.Name == rowField) is not { } rf)
+            {
+                Fail($"matches \"{rowField}\", which is not a field of read model \"{rmId}\"");
+                continue;
+            }
+            if (Cardinality(rf) != "single")
+                Fail($"matches \"{rowField}\", which is a list on read model \"{rmId}\"");
+            foreach (var id in slice.TriggerEventIds)
+                if (OnTrigger(id, eventField) is not { } ef)
+                    Fail($"matches \"{rowField}\" to \"{eventField}\", which is not a field of trigger event \"{id}\"");
+                else if (Shape(ef) != Shape(rf))
+                    Fail($"matches \"{rowField}\" ({Shape(rf)}) to \"{eventField}\" of trigger event \"{id}\" ({Shape(ef)}): they must be the same type");
+        }
+
+        foreach (var cf in commandFields)
+        {
+            if (rowFields.FirstOrDefault(f => f.Name == cf.Name) is { } rf)
+            {
+                if (Shape(rf) != Shape(cf))
+                    Fail($"gives command \"{slice.CommandId}\" its \"{cf.Name}\" from read model \"{rmId}\", but it is {Shape(rf)} there and {Shape(cf)} on the command");
+                continue;
+            }
+            foreach (var id in slice.TriggerEventIds)
+                if (OnTrigger(id, cf.Name) is not { } ef)
+                    _report.Warn($"automation \"{slice.Id}\": command \"{slice.CommandId}\"'s \"{cf.Name}\" is on neither read model " +
+                        $"\"{rmId}\" nor trigger event \"{id}\", so it is sent without it");
+                else if (Shape(ef) != Shape(cf))
+                    Fail($"gives command \"{slice.CommandId}\" its \"{cf.Name}\" from trigger event \"{id}\", but it is {Shape(ef)} there and {Shape(cf)} on the command");
+        }
+        return ok;
+    }
+
+    private Domain.ForEach? MapForEach(AutomationSlice slice, CommandDef cmd)
+    {
+        if (slice.ForEach is not { } def) return null;
+        var rm = _document.ReadModels![def.ReadModelId];
+        var onRow = (rm.Fields ?? []).Select(f => f.Name).ToHashSet();
+        var forEach = new Domain.ForEach
+        {
+            Collection = Names.SanitizeName(CollectionName(rm.Name, def.ReadModelId)),
+            Match = def.Match.OrderBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m => (Names.SanitizeName(m.Key), Names.SanitizeName(m.Value))).ToList(),
+            FromRow = (cmd.Fields ?? []).Where(f => onRow.Contains(f.Name)).Select(f => Names.SanitizeName(f.Name)).ToList(),
+            FromEvent = (cmd.Fields ?? []).Where(f => !onRow.Contains(f.Name)).Select(f => Names.SanitizeName(f.Name)).ToList(),
+        };
+        _forEach.Add((slice.Id, def.ReadModelId, forEach));
+        return forEach;
+    }
+
+    /// <summary>Gives each forEach its read model, now it is mapped.</summary>
+    private void MapForEachRows()
+    {
+        foreach (var (sliceId, readModelId, forEach) in _forEach)
+        {
+            forEach.Rows = _byAggregate.Values.SelectMany(d => d.ReadModels).FirstOrDefault(r => r.Collection == forEach.Collection);
+            if (forEach.Rows is null || forEach.Rows.SeedOn.Count == 0)
+                _report.Error($"automation \"{sliceId}\": forEach over read model \"{readModelId}\", which is built from no events");
+        }
     }
 
     /// <summary>Refuses an automation that doesn't say where its command goes (schema 5.0.0

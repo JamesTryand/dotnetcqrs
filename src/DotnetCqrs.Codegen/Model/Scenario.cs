@@ -28,6 +28,14 @@ public sealed record StateViewScenario(string Id, string Name, IReadOnlyList<Eve
 public sealed record ErrorScenario(string Id, string Name, IReadOnlyList<EventRef> Given, CommandRef When, ErrorThen Then)
     : Scenario(Id, Name, Given);
 
+/// <summary>Schema 6.5.0: what an automation sends when the last given event happens, the earlier ones being its
+/// history.</summary>
+public sealed record AutomationScenario(string Id, string Name, IReadOnlyList<EventRef> Given, CommandsThen Then)
+    : Scenario(Id, Name, Given);
+
+/// <summary>Every command sent, in any order; none is an empty list.</summary>
+public sealed record CommandsThen(IReadOnlyList<CommandRef> Commands);
+
 public sealed record EventsThen(IReadOnlyList<EventRef> Events);
 
 public sealed record ResultThen(JsonElement Result);
@@ -41,4 +49,5 @@ public sealed class ScenarioConverter() : DiscriminatedUnionConverter<Scenario>(
     ["stateChange"] = typeof(StateChangeScenario),
     ["stateView"] = typeof(StateViewScenario),
     ["error"] = typeof(ErrorScenario),
+    ["automation"] = typeof(AutomationScenario),
 });

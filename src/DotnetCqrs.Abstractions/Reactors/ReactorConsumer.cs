@@ -33,7 +33,9 @@ public sealed class ReactorConsumer(IReactor reactor, DeciderRegistry registry, 
 
     public async Task ApplyAsync(Event ev, CancellationToken ct)
     {
-        var reactions = reactor.React(ev).ToList();
+        var reactions = (reactor is IRowReactor rows
+            ? rows.Triggers(ev) ? rows.ReactOver(ev, await registry.EventsBeforeAsync(rows.RowEvents, ev.Position, ct)) : []
+            : reactor.React(ev)).ToList();
         // The streams of the reactions from i on (those with a target id), which a failure at i holds back once its
         // event is kept as a dead letter (the venture hub's QUESTIONS GM4 (b)).
         IEnumerable<StreamRef> Rest(int i) => reactions.Skip(i).Where(r => !string.IsNullOrEmpty(r.Id)).Select(r => new StreamRef(r.Aggregate, r.Id));

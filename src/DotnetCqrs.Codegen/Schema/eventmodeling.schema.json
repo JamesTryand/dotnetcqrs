@@ -58,7 +58,7 @@
     },
 
     "scenarioKind": {
-      "enum": ["stateChange", "stateView", "error"]
+      "enum": ["stateChange", "stateView", "error", "automation"]
     },
 
     "swimlane": {
@@ -979,6 +979,27 @@
       "additionalProperties": false
     },
 
+    "commandsThen": {
+      "type": "object",
+      "required": ["commands"],
+      "properties": {
+        "commands": {
+          "description": "6.5.0: the commands the automation sends, all of them, in any order. Each names its target field and any other field it states; a field not named is not compared. An empty list says nothing is sent.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["commandId"],
+            "properties": {
+              "commandId": { "$ref": "#/$defs/id" },
+              "data": { "type": "object" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+
     "resultThen": {
       "type": "object",
       "required": ["result"],
@@ -1038,6 +1059,18 @@
               "then": { "$ref": "#/$defs/errorThen" }
             }
           }
+        },
+        {
+          "if": { "type": "object", "properties": { "kind": { "const": "automation" } } },
+          "then": {
+            "type": "object",
+            "description": "6.5.0: what an automation sends. The last event given is one of its triggers; the ones before it are the history its rows are made of. No when: the event is what starts it.",
+            "required": ["then"],
+            "properties": {
+              "given": { "type": "array", "minItems": 1 },
+              "then": { "$ref": "#/$defs/commandsThen" }
+            }
+          }
         }
       ],
       "unevaluatedProperties": false
@@ -1078,6 +1111,22 @@
         "after": { "$ref": "#/$defs/durationValue" },
         "at": { "type": "string", "minLength": 1 },
         "key": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+
+    "automationForEach": {
+      "description": "6.5.0: send the command once for every matching row, in place of once for the event. readModelId names a read model of this document; match pairs a field of its rows with the trigger event's field it must equal (every pair must hold). The rows are what the read model's own events make by its own rules, as they stood just before the trigger event: the automation never reads the read model itself, which may lag. targetIdField then names a field of the row. Each command field takes the row's field of the same name, or else the trigger event's. No matching row: nothing is sent. Only equality: any other rule belongs to the command that receives it. Not with delay, effect or readModelId, and not over a read model with personal fields, a hand projection or rowsPerListItem; each row field used is copied from an event or set by one (byEvent), never worked out (a toggle, count or sum).",
+      "type": "object",
+      "required": ["readModelId", "match"],
+      "properties": {
+        "readModelId": { "$ref": "#/$defs/id" },
+        "match": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
       },
       "additionalProperties": false
     },
@@ -1272,6 +1321,16 @@
           "then": {
             "type": "object",
             "required": ["automationId", "triggerEventIds", "targetIdField", "commandId", "resultEventIds"],
+            "if": { "type": "object", "required": ["forEach"] },
+            "then": {
+              "not": {
+                "anyOf": [
+                  { "type": "object", "required": ["delay"] },
+                  { "type": "object", "required": ["effect"] },
+                  { "type": "object", "required": ["readModelId"] }
+                ]
+              }
+            },
             "properties": {
               "automationId": { "$ref": "#/$defs/id" },
               "triggerEventIds": {
@@ -1280,7 +1339,7 @@
                 "minItems": 1
               },
               "targetIdField": {
-                "description": "5.0.0: where the command goes. Names a field that every trigger event carries; its value is the id of the stream the command acts on, the same stream a command sent directly with that id reaches. Required on every automation started by an event. The command declares the same field with `idAttribute: true`. Generators check both; verify checks each scenario's command carries the trigger's value. There is no other rule: the stream is never derived from the trigger event's own id or its stream's.",
+                "description": "5.0.0: where the command goes. Names a field that every trigger event carries (with forEach, 6.5.0: a field of the matching row instead); its value is the id of the stream the command acts on, the same stream a command sent directly with that id reaches. Required on every automation started by an event. The command declares the same field with `idAttribute: true`. Generators check both; verify checks each scenario's command carries the trigger's value. There is no other rule: the stream is never derived from the trigger event's own id or its stream's.",
                 "type": "string",
                 "minLength": 1
               },
@@ -1288,6 +1347,7 @@
               "effect": { "$ref": "#/$defs/automationEffect" },
               "partitionFrom": { "type": "string", "minLength": 1 },
               "readModelId": { "$ref": "#/$defs/id" },
+              "forEach": { "$ref": "#/$defs/automationForEach" },
               "commandId": { "$ref": "#/$defs/id" },
               "resultEventIds": {
                 "type": "array",
@@ -1299,7 +1359,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "properties": { "kind": { "enum": ["stateChange", "error"] } }
+                  "properties": { "kind": { "enum": ["stateChange", "error", "automation"] } }
                 }
               }
             }

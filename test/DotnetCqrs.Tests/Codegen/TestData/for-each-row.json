@@ -1,0 +1,460 @@
+{
+  "eventModelingSchemaVersion": "6.5.0",
+  "id": "book-club",
+  "name": "Book club",
+  "description": "One event, several commands (6.5.0 forEach): when a club closes, every membership of that club ends.",
+  "swimlanes": [
+    {
+      "id": "clubs",
+      "name": "Clubs",
+      "kind": "team"
+    }
+  ],
+  "events": {
+    "club-opened": {
+      "name": "Club Opened",
+      "swimlaneId": "clubs",
+      "aggregate": "club",
+      "fields": [
+        {
+          "name": "clubId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ]
+    },
+    "club-closed": {
+      "name": "Club Closed",
+      "swimlaneId": "clubs",
+      "aggregate": "club",
+      "fields": [
+        {
+          "name": "clubId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reason",
+          "type": "string"
+        }
+      ]
+    },
+    "member-joined": {
+      "name": "Member Joined",
+      "swimlaneId": "clubs",
+      "aggregate": "membership",
+      "fields": [
+        {
+          "name": "membershipId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "clubId",
+          "type": "string"
+        }
+      ]
+    },
+    "membership-ended": {
+      "name": "Membership Ended",
+      "swimlaneId": "clubs",
+      "aggregate": "membership",
+      "endsStream": true,
+      "fields": [
+        {
+          "name": "membershipId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reason",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-club": {
+      "name": "Open Club",
+      "aggregate": "club",
+      "fields": [
+        {
+          "name": "clubId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ]
+    },
+    "close-club": {
+      "name": "Close Club",
+      "aggregate": "club",
+      "fields": [
+        {
+          "name": "clubId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reason",
+          "type": "string"
+        }
+      ]
+    },
+    "join-club": {
+      "name": "Join Club",
+      "aggregate": "membership",
+      "fields": [
+        {
+          "name": "membershipId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "clubId",
+          "type": "string"
+        }
+      ]
+    },
+    "end-membership": {
+      "name": "End Membership",
+      "aggregate": "membership",
+      "fields": [
+        {
+          "name": "membershipId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reason",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "readModels": {
+    "memberships": {
+      "name": "Memberships",
+      "question": "Who is in this club?",
+      "builtFromEventIds": [
+        "member-joined",
+        "membership-ended"
+      ],
+      "removedByEventIds": [
+        "membership-ended"
+      ],
+      "fields": [
+        {
+          "name": "membershipId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "clubId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "screens": {
+    "club-page": {
+      "name": "Club page"
+    }
+  },
+  "automations": {
+    "end-memberships": {
+      "name": "End Memberships"
+    }
+  },
+  "slices": [
+    {
+      "id": "open",
+      "name": "Open",
+      "pattern": "stateChange",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "screenId": "club-page",
+      "commandId": "open-club",
+      "eventIds": [
+        "club-opened"
+      ],
+      "scenarios": [
+        {
+          "id": "opens",
+          "name": "a club opens",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-club",
+            "data": {
+              "clubId": "c1"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "club-opened",
+                "data": {
+                  "clubId": "c1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "close",
+      "name": "Close",
+      "pattern": "stateChange",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "screenId": "club-page",
+      "commandId": "close-club",
+      "eventIds": [
+        "club-closed"
+      ],
+      "scenarios": [
+        {
+          "id": "closes",
+          "name": "a club closes",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "club-opened",
+              "data": {
+                "clubId": "c1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "close-club",
+            "data": {
+              "clubId": "c1",
+              "reason": "no room"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "club-closed",
+                "data": {
+                  "clubId": "c1",
+                  "reason": "no room"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "join",
+      "name": "Join",
+      "pattern": "stateChange",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "screenId": "club-page",
+      "commandId": "join-club",
+      "eventIds": [
+        "member-joined"
+      ],
+      "scenarios": [
+        {
+          "id": "joins",
+          "name": "a member joins",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "join-club",
+            "data": {
+              "membershipId": "m1",
+              "clubId": "c1"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "member-joined",
+                "data": {
+                  "membershipId": "m1",
+                  "clubId": "c1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "leave",
+      "name": "Leave",
+      "pattern": "stateChange",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "screenId": "club-page",
+      "commandId": "end-membership",
+      "eventIds": [
+        "membership-ended"
+      ],
+      "scenarios": [
+        {
+          "id": "leaves",
+          "name": "a member leaves",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m1",
+                "clubId": "c1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "end-membership",
+            "data": {
+              "membershipId": "m1",
+              "reason": "moved away"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "membership-ended",
+                "data": {
+                  "membershipId": "m1",
+                  "reason": "moved away"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members",
+      "name": "Members",
+      "pattern": "stateView",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "screenId": "club-page",
+      "readModelId": "memberships",
+      "scenarios": []
+    },
+    {
+      "id": "end-on-close",
+      "name": "End On Close",
+      "pattern": "automation",
+      "swimlaneId": "clubs",
+      "status": "done",
+      "automationId": "end-memberships",
+      "triggerEventIds": [
+        "club-closed"
+      ],
+      "forEach": {
+        "readModelId": "memberships",
+        "match": {
+          "clubId": "clubId"
+        }
+      },
+      "targetIdField": "membershipId",
+      "commandId": "end-membership",
+      "resultEventIds": [
+        "membership-ended"
+      ],
+      "scenarios": [
+        {
+          "id": "every-member",
+          "name": "every membership of the club ends, and no other club's",
+          "kind": "automation",
+          "given": [
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m1",
+                "clubId": "c1"
+              }
+            },
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m2",
+                "clubId": "c1"
+              }
+            },
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m3",
+                "clubId": "c2"
+              }
+            },
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m4",
+                "clubId": "c1"
+              }
+            },
+            {
+              "eventId": "membership-ended",
+              "data": {
+                "membershipId": "m2",
+                "reason": "moved away"
+              }
+            },
+            {
+              "eventId": "club-closed",
+              "data": {
+                "clubId": "c1",
+                "reason": "no room"
+              }
+            }
+          ],
+          "then": {
+            "commands": [
+              {
+                "commandId": "end-membership",
+                "data": {
+                  "membershipId": "m1",
+                  "reason": "no room"
+                }
+              },
+              {
+                "commandId": "end-membership",
+                "data": {
+                  "membershipId": "m4",
+                  "reason": "no room"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "no-members",
+          "name": "a club with no members: nothing is sent",
+          "kind": "automation",
+          "given": [
+            {
+              "eventId": "member-joined",
+              "data": {
+                "membershipId": "m3",
+                "clubId": "c2"
+              }
+            },
+            {
+              "eventId": "club-closed",
+              "data": {
+                "clubId": "c1",
+                "reason": "no room"
+              }
+            }
+          ],
+          "then": {
+            "commands": []
+          }
+        }
+      ]
+    }
+  ]
+}

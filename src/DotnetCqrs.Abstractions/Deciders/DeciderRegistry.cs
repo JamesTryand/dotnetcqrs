@@ -137,6 +137,11 @@ public sealed class DeciderRegistry(IEventStore store)
     public async Task<bool> AlreadyAppliedAsync(string aggregate, string aggregateId, string commandId, CancellationToken ct = default) =>
         AlreadyApplied(await store.LoadStreamAsync(aggregate, aggregateId, ct), commandId);
 
+    /// <summary>The log's events of <paramref name="types"/> before a position
+    /// (<see cref="IEventStore.EventsBeforeAsync"/>).</summary>
+    public Task<IReadOnlyList<Event>> EventsBeforeAsync(IReadOnlyCollection<string> types, long before, CancellationToken ct = default) =>
+        store.EventsBeforeAsync(types, before, ct);
+
     /// <summary>True when <paramref name="ex"/> was thrown by a decider's <c>Decide</c> during
     /// <see cref="HandleWithMetaAsync"/>: the command was refused on its merits. False for
     /// anything thrown around it -- loading the stream, revealing or protecting PII,

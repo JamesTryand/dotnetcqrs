@@ -25,4 +25,24 @@ public interface IEventStore : IPollSource, ICheckpointStore, IAsyncDisposable
 
     /// <summary>Returns all events of one stream in sequence order.</summary>
     Task<IReadOnlyList<Event>> LoadStreamAsync(string aggregate, string aggregateId, CancellationToken ct = default);
+
+    /// <summary>Returns every event of <paramref name="types"/> with a position below <paramref name="before"/>, of
+    /// every stream, in log order: the history an <see cref="Reactors.IRowReactor"/> makes its rows of. The default
+    /// reads the log through <see cref="IPollSource.PollAsync"/>; a store that can ask for the types alone
+    /// should.</summary>
+    async Task<IReadOnlyList<Event>> EventsBeforeAsync(IReadOnlyCollection<string> types, long before, CancellationToken ct = default)
+    {
+        var found = new List<Event>();
+        for (long after = 0; ;)
+        {
+            var page = await PollAsync(after, 500, ct);
+            foreach (var ev in page)
+            {
+                if (ev.Position >= before) return found;
+                if (types.Contains(ev.Type)) found.Add(ev);
+                after = ev.Position;
+            }
+            if (page.Count == 0) return found;
+        }
+    }
 }

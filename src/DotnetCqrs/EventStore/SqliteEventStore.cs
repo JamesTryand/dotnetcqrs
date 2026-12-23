@@ -268,6 +268,27 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
         }, ct);
     }
 
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<Event>> EventsBeforeAsync(IReadOnlyCollection<string> types, long before, CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
+                FROM events WHERE position < $before AND type IN (SELECT value FROM json_each($types)) ORDER BY position
+                """;
+            command.Parameters.AddWithValue("$before", before);
+            command.Parameters.AddWithValue("$types", System.Text.Json.JsonSerializer.Serialize(types));
+
+            var results = new List<Event>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                results.Add(ReadEvent(reader));
+            return (IReadOnlyList<Event>)results;
+        }, ct);
+    }
+
     /// <summary>The newest committed position, 0 for an empty log.</summary>
     public async Task<long?> HeadPositionAsync(CancellationToken ct = default)
     {

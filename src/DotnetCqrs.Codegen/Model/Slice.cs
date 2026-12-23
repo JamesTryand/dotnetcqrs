@@ -45,8 +45,14 @@ public sealed record AutomationSlice(
     string? TargetIdField = null,
     // a delay or a call out: fired by its source (surface tooling), so no reaction is generated
     AutomationDelayDef? Delay = null,
-    AutomationEffectDef? Effect = null)
+    AutomationEffectDef? Effect = null,
+    // schema 6.5.0: one command for every matching row of a read model
+    ForEachDef? ForEach = null)
     : Slice(Id, Name, SwimlaneId, ChapterId, BusinessCapability, Status, Scenarios);
+
+/// <summary>Schema 6.5.0 <c>forEach</c>: the automation sends its command once for every row of the read model whose
+/// fields equal the trigger's (<c>Match</c>: row field to event field), as the rows stood just before it.</summary>
+public sealed record ForEachDef(string ReadModelId, IReadOnlyDictionary<string, string> Match);
 
 public sealed class SliceConverter() : DiscriminatedUnionConverter<Slice>("pattern", new Dictionary<string, Type>
 {

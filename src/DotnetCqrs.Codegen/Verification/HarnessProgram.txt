@@ -33,6 +33,9 @@ foreach (var scenario in input.CommandScenarios)
 foreach (var scenario in input.ViewScenarios)
     results.Add(await RunViewScenarioAsync(scenario));
 
+foreach (var scenario in input.AutomationScenarios ?? [])
+    results.Add(RunAutomationScenario(scenario));
+
 await File.WriteAllTextAsync(args[1], JsonSerializer.Serialize(results));
 
 static async Task<ScenarioResultDto> RunCommandScenarioAsync(CommandScenarioInput scenario)
@@ -154,6 +157,45 @@ static async Task<string?> AuthorizationRefusalAsync(CommandScenarioInput scenar
         }
     }
     return await Generated.CommandAuthorization.ActorRefusalAsync(scenario.Aggregate, scenario.CommandName, scenario.Actor ?? "", scenario.Role, scenario.StreamId, scenario.CommandPayload, readModel);
+}
+
+// Schema 6.5.0: what a generated reactor sends for the last given event, against every command the scenario lists, in
+// any order, none left over on either side.
+static ScenarioResultDto RunAutomationScenario(AutomationScenarioInput scenario)
+{
+    ScenarioResultDto Outcome(bool passed, string detail) =>
+        new(scenario.SliceId, scenario.ScenarioId, scenario.Name, "automation", passed, false, detail);
+    try
+    {
+        var type = Type.GetType(scenario.ReactorTypeName)
+            ?? throw new InvalidOperationException($"reactor type not found: {scenario.ReactorTypeName}");
+        var reactor = (DotnetCqrs.Reactors.IReactor)Activator.CreateInstance(type)!;
+        var events = scenario.Given.Select((g, i) =>
+            new Event(i + 1, $"scenario-{i + 1}", g.Aggregate, g.StreamId, i + 1, g.Type, g.Data, "{}", "1970-01-01T00:00:00.000Z")).ToList();
+        var last = events[^1];
+        var left = (reactor is DotnetCqrs.Reactors.IRowReactor rows
+            ? rows.Triggers(last) ? rows.ReactOver(last, events[..^1].Where(e => rows.RowEvents.Contains(e.Type)).ToList()) : []
+            : reactor.React(last)).ToList();
+
+        var unsent = new List<string>();
+        foreach (var want in scenario.Expected)
+        {
+            var at = left.FindIndex(r => r.Aggregate == want.Aggregate && r.Command.Name == want.Command
+                && (want.StreamId.Length == 0 || r.Id == want.StreamId)
+                && (want.Data is null || ScenarioValueMatch.Mismatch(JsonNode.Parse(want.Data), JsonNode.Parse(r.Command.Payload), "") is null));
+            if (at < 0) unsent.Add($"{want.Command} {want.Data}");
+            else left.RemoveAt(at);
+        }
+        if (unsent.Count == 0 && left.Count == 0) return Outcome(true, $"would send {scenario.Expected.Count} command(s)");
+        var problems = new List<string>();
+        if (unsent.Count > 0) problems.Add("not sent: " + string.Join("; ", unsent));
+        problems.AddRange(left.Select(r => $"sent but not expected: {r.Command.Name} to \"{r.Id}\" {r.Command.Payload}"));
+        return Outcome(false, string.Join("; ", problems));
+    }
+    catch (Exception ex)
+    {
+        return Outcome(false, "verification error: " + ex.Message);
+    }
 }
 
 static async Task<ScenarioResultDto> RunViewScenarioAsync(ViewScenarioInput scenario)
@@ -698,7 +740,10 @@ static bool Fits(IReadOnlyList<string> want, IReadOnlyList<HandOutcomeEvent> alt
     return at == want.Count;
 }
 
-record HarnessInput(List<CommandScenarioInput> CommandScenarios, List<ViewScenarioInput> ViewScenarios);
+record HarnessInput(List<CommandScenarioInput> CommandScenarios, List<ViewScenarioInput> ViewScenarios, List<AutomationScenarioInput>? AutomationScenarios = null);
+record AutomationScenarioInput(string SliceId, string ScenarioId, string Name, string ReactorTypeName, List<StreamEventInput> Given, List<SentCommandInput> Expected);
+record StreamEventInput(string Aggregate, string StreamId, string Type, string Data);
+record SentCommandInput(string Aggregate, string Command, string StreamId, string? Data);
 record GivenEventInput(string Type, string Data);
 record ViewGivenEventInput(string Type, string Data, string MainKey, Dictionary<string, string> ViaKeys, Dictionary<string, string>? PiiFields = null);
 record CommandScenarioInput(string SliceId, string ScenarioId, string Name, string Kind, string DeciderTypeName,
