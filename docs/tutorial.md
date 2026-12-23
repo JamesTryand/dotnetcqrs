@@ -700,6 +700,12 @@ on both commands. A name the document doesn't have is an error, never a run of
 nothing. A host whose `Program.cs` was generated before this option passes
 `ScenarioSelection.Parse(args[1..]).Apply(document)` to `VerifyAsync` to get it.
 
+A message not worked out yet can stand in the document as a **question** (schema 6.5.0) wherever an event would start an
+automation or build a read model. The generator leaves out each automation an open question starts, builds the read model
+without it, and prints a warning naming both; the rest is generated and verified. Once answered, `replacedBy` names the
+events that took its place, and naming the question anywhere is an error. `dotnetcqrs-codegen verify --release` fails
+while one is open: an unfinished flow is stopped there, never in running code.
+
 A link between two systems is tested in code only too, one end at a time, with
 no server or carrier:
 

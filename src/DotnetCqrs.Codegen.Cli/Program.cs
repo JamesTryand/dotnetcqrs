@@ -10,7 +10,7 @@ using DotnetCqrs.Codegen.Verification;
 if (args.Length == 0 || (args[0] != "generate" && args[0] != "verify" && !(args[0] == "link" && args.Length > 1 && args[1] is "send" or "receive")))
 {
     Console.Error.WriteLine("usage: dotnetcqrs-codegen generate --input <path> --output <dir> [--host [--project-name <name>] [--dotnetcqrs-version <v> | --dotnetcqrs-project <path>]] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
-    Console.Error.WriteLine("       dotnetcqrs-codegen verify --input <path> [--slice <id>] [--scenario <id>] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
+    Console.Error.WriteLine("       dotnetcqrs-codegen verify --input <path> [--slice <id>] [--scenario <id>] [--release] [--aggregate-override <id>=<aggregate>]... [--architecture <coordinating document>]... [--system <id>]...");
     Console.Error.WriteLine("       dotnetcqrs-codegen link send --input <sender> --architecture <coordinating document>... --out <messages.json> [--edge <id>]... [--system <id>]... [--aggregate-override <id>=<aggregate>]...");
     Console.Error.WriteLine("       dotnetcqrs-codegen link receive --input <receiver> --architecture <coordinating document>... --in <messages.json> [--edge <id>]... [--system <id>]... [--aggregate-override <id>=<aggregate>]...");
     return 1;
@@ -27,6 +27,7 @@ var architectures = new List<string>();
 var systemNames = new List<string>();
 string? slice = null;
 string? scenario = null;
+var release = false;
 string? messagesPath = null;
 var onlyEdges = new List<string>();
 var host = false;
@@ -71,6 +72,9 @@ for (var i = command == "link" ? 2 : 1; i < args.Length; i++)
             break;
         case "--host":
             host = true;
+            break;
+        case "--release":
+            release = true;
             break;
         case "--architecture":
             if (i + 1 >= args.Length) { Console.Error.WriteLine("--architecture requires a value"); return 1; }
@@ -129,6 +133,11 @@ if (command == "link" && (input is null || messagesPath is null || architectures
 if (command != "verify" && (slice is not null || scenario is not null))
 {
     Console.Error.WriteLine("--slice and --scenario are for verify");
+    return 1;
+}
+if (command != "verify" && release)
+{
+    Console.Error.WriteLine("--release is for verify");
     return 1;
 }
 if (architectures.Count == 0 && systemNames.Count > 0)
@@ -249,6 +258,13 @@ try
 
         Console.WriteLine($"generated {written} file(s) to {output}");
         return 0;
+    }
+
+    // the check a release makes: no question in the document is still open (schema 6.5.0)
+    if (release && document.OpenQuestions is { Count: > 0 } open)
+    {
+        Console.Error.WriteLine($"not ready for a release: {open.Count} question(s) still open: {string.Join(", ", open)}");
+        return 1;
     }
 
     var selected = new ScenarioSelection(slice, scenario).Apply(document);

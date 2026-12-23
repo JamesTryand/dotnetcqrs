@@ -1,0 +1,380 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.5.0",
+  "id": "notes-and-questions",
+  "name": "Notes and questions",
+  "description": "A shop is opened and later put on sale. How a payment interface is attached is not worked out yet, so a question holds its place: the step that waits for it is written, and left out of the generated code until events replace it.",
+  "swimlanes": [
+    {
+      "id": "shops",
+      "name": "Shops",
+      "kind": "system"
+    }
+  ],
+  "events": {
+    "shop-opened": {
+      "name": "Shop Opened",
+      "swimlaneId": "shops",
+      "aggregate": "shop",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        }
+      ]
+    },
+    "shop-put-on-sale": {
+      "name": "Shop Put On Sale",
+      "swimlaneId": "shops",
+      "aggregate": "shop",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "status",
+          "type": "string"
+        }
+      ]
+    },
+    "shop-renamed": {
+      "name": "Shop Renamed",
+      "swimlaneId": "shops",
+      "aggregate": "shop",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-shop": {
+      "name": "Open Shop",
+      "reason": "Someone wants to sell.",
+      "aggregate": "shop",
+      "requiredRole": "operator",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    },
+    "rename-shop": {
+      "name": "Rename Shop",
+      "reason": "A shop may change its name.",
+      "aggregate": "shop",
+      "requiredRole": "operator",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    },
+    "put-shop-on-sale": {
+      "name": "Put Shop On Sale",
+      "reason": "A shop that can be paid is open to buyers.",
+      "aggregate": "shop",
+      "requiredRole": "operator",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ]
+    }
+  },
+  "readModels": {
+    "shops": {
+      "name": "Shops",
+      "question": "Which shops are there, and which are on sale?",
+      "builtFromEventIds": [
+        "shop-opened",
+        "shop-renamed",
+        "shop-put-on-sale",
+        "payment-interface-attached"
+      ],
+      "requiredRole": "operator",
+      "fields": [
+        {
+          "name": "shopId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "screens": {
+    "shops-screen": {
+      "name": "Shops"
+    }
+  },
+  "automations": {
+    "put-shop-on-sale-automation": {
+      "name": "Put Shop On Sale"
+    }
+  },
+  "questions": {
+    "payment-interface-attached": {
+      "name": "Payment interface attached?",
+      "note": "Attach a payment interface: how a shop chooses one, and what shows that it works, is not worked out yet.",
+      "after": [
+        "shop-opened"
+      ]
+    },
+    "shop-name-changed": {
+      "name": "Can a shop change its name?",
+      "note": "Asked while the shop was first drawn. Yes: only the name changes, never the id.",
+      "after": [
+        "shop-opened"
+      ],
+      "replacedBy": [
+        "shop-renamed"
+      ],
+      "decided": "2026-12-23"
+    }
+  },
+  "hotspots": {
+    "renamed-shown-only": {
+      "note": "On purpose: nothing else follows a new name.",
+      "target": {
+        "kind": "element",
+        "elementType": "event",
+        "elementId": "shop-renamed"
+      },
+      "settles": [
+        "nothing-follows"
+      ],
+      "resolved": true,
+      "decided": "2026-12-23"
+    },
+    "name-is-free-text": {
+      "note": "How long may a name be?",
+      "target": {
+        "kind": "field",
+        "elementType": "command",
+        "elementId": "open-shop",
+        "field": "name"
+      }
+    }
+  },
+  "slices": [
+    {
+      "id": "open-shop-slice",
+      "name": "Open Shop",
+      "pattern": "stateChange",
+      "swimlaneId": "shops",
+      "status": "created",
+      "screenId": "shops-screen",
+      "commandId": "open-shop",
+      "eventIds": [
+        "shop-opened"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "shop-opened"
+          ],
+          "set": {
+            "shop-opened": {
+              "status": "opened"
+            }
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "a-shop-opens",
+          "name": "A shop opens",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-shop",
+            "data": {
+              "shopId": "s1",
+              "name": "Tea"
+            },
+            "role": "operator"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "shop-opened",
+                "data": {
+                  "shopId": "s1",
+                  "name": "Tea",
+                  "status": "opened"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rename-shop-slice",
+      "name": "Rename Shop",
+      "pattern": "stateChange",
+      "swimlaneId": "shops",
+      "status": "created",
+      "screenId": "shops-screen",
+      "commandId": "rename-shop",
+      "eventIds": [
+        "shop-renamed"
+      ],
+      "scenarios": [
+        {
+          "id": "a-shop-is-renamed",
+          "name": "A shop is renamed",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "shop-opened",
+              "data": {
+                "shopId": "s1",
+                "name": "Tea",
+                "status": "opened"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "rename-shop",
+            "data": {
+              "shopId": "s1",
+              "name": "Tea and cake"
+            },
+            "role": "operator"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "shop-renamed",
+                "data": {
+                  "shopId": "s1",
+                  "name": "Tea and cake"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "put-shop-on-sale-slice",
+      "name": "Put Shop On Sale",
+      "pattern": "automation",
+      "swimlaneId": "shops",
+      "status": "created",
+      "automationId": "put-shop-on-sale-automation",
+      "triggerEventIds": [
+        "payment-interface-attached"
+      ],
+      "targetIdField": "shopId",
+      "commandId": "put-shop-on-sale",
+      "resultEventIds": [
+        "shop-put-on-sale"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "shop-put-on-sale"
+          ],
+          "set": {
+            "shop-put-on-sale": {
+              "status": "onSale"
+            }
+          }
+        }
+      ],
+      "scenarios": []
+    },
+    {
+      "id": "shops-slice",
+      "name": "Shops",
+      "pattern": "stateView",
+      "swimlaneId": "shops",
+      "status": "created",
+      "screenId": "shops-screen",
+      "readModelId": "shops",
+      "scenarios": [
+        {
+          "id": "a-renamed-shop-is-listed",
+          "name": "A renamed shop is listed by its new name",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "shop-opened",
+              "data": {
+                "shopId": "s1",
+                "name": "Tea",
+                "status": "opened"
+              }
+            },
+            {
+              "eventId": "shop-renamed",
+              "data": {
+                "shopId": "s1",
+                "name": "Tea and cake"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "shops",
+            "queryParams": {
+              "shopId": "s1"
+            },
+            "caller": {
+              "subjectId": "op",
+              "role": "operator"
+            }
+          },
+          "then": {
+            "result": {
+              "shopId": "s1",
+              "name": "Tea and cake",
+              "status": "opened"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

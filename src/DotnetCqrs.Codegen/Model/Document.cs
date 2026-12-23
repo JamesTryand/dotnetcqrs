@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DotnetCqrs.Codegen.Model;
 
 /// <summary>A parsed, schema-valid EventModeling document — one swimlane-organized
@@ -25,7 +27,20 @@ public sealed record Document(
     IReadOnlyDictionary<string, OutputDef>? Outputs = null,
     // schema 6.2.0: what this system relies on from others, by each one's document id. Nothing is generated from it:
     // an expected event is never this system's own, and nothing here can append one.
-    IReadOnlyDictionary<string, ExpectationDef>? Expects = null);
+    IReadOnlyDictionary<string, ExpectationDef>? Expects = null,
+    // schema 6.5.0
+    IReadOnlyDictionary<string, Question>? Questions = null)
+{
+    /// <summary>What reading the document did about its questions.</summary>
+    [JsonIgnore]
+    public QuestionsAside? Aside { get; init; }
+
+    /// <summary>The ids of the questions still open, sorted. A release has none: a flow with a step missing must be
+    /// stopped there, never by code that is already running.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> OpenQuestions =>
+        (Questions ?? new Dictionary<string, Question>()).Where(q => q.Value.Open).Select(q => q.Key).Order(StringComparer.Ordinal).ToList();
+}
 
 /// <summary>Schema 6.2.0 <c>expects</c>: what one system relies on from another, as written against that system's
 /// release <see cref="WrittenAgainst"/>: the public events it uses, each with only the fields it reads.</summary>

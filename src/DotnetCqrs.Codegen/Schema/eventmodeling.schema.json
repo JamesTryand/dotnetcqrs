@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.4.2"
+      "default": "6.5.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -34,6 +34,7 @@
       "items": { "$ref": "#/$defs/slice" }
     },
     "hotspots": { "$ref": "#/$defs/hotspotRegistry" },
+    "questions": { "$ref": "#/$defs/questionRegistry" },
     "dataSubjects": { "$ref": "#/$defs/dataSubjects" },
     "partitioning": { "$ref": "#/$defs/partitioning" },
     "expects": { "$ref": "#/$defs/expectations" }
@@ -887,6 +888,12 @@
       "propertyNames": { "$ref": "#/$defs/id" },
       "additionalProperties": { "$ref": "#/$defs/actorLane" }
     },
+    "questionRegistry": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/question" }
+    },
+
     "hotspotRegistry": {
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/id" },
@@ -1310,7 +1317,7 @@
           "properties": {
             "kind": { "const": "element" },
             "elementType": {
-              "enum": ["swimlane", "event", "command", "readModel", "screen", "ingress", "output", "automation", "chapter", "actorLane"]
+              "enum": ["swimlane", "event", "command", "readModel", "screen", "ingress", "output", "automation", "chapter", "actorLane", "question"]
             },
             "elementId": { "$ref": "#/$defs/id" }
           },
@@ -1338,17 +1345,101 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "elementType", "elementId", "field"],
+          "properties": {
+            "kind": { "const": "field" },
+            "elementType": { "enum": ["event", "command", "readModel"] },
+            "elementId": { "$ref": "#/$defs/id" },
+            "field": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "sliceId", "scenarioId"],
+          "properties": {
+            "kind": { "const": "scenario" },
+            "sliceId": { "$ref": "#/$defs/id" },
+            "scenarioId": { "$ref": "#/$defs/id" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "commandId", "message"],
+          "properties": {
+            "kind": { "const": "refusal" },
+            "commandId": { "$ref": "#/$defs/id" },
+            "message": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "system", "event"],
+          "properties": {
+            "kind": { "const": "expects" },
+            "system": { "$ref": "#/$defs/id" },
+            "event": { "$ref": "#/$defs/id" }
+          },
+          "additionalProperties": false
         }
       ]
     },
 
+    "question": {
+      "description": "Since 6.5.0. A message not worked out yet: it holds a place in the flow until one or more events replace it. A slice's triggerEventIds and a read model's builtFromEventIds may name it where they would name an event; nothing records it. A generator leaves out each slice an open question starts, builds the read model without it, and names both; a release with an open question is refused. An id is an event's or a question's, never both.",
+      "type": "object",
+      "required": ["name", "note"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "note": { "type": "string", "minLength": 1, "description": "Free text, read by people. No tool acts on what it says." },
+        "after": {
+          "description": "The events it comes after: where it stands in the flow.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "replacedBy": {
+          "description": "The events that took its place. With it the question is answered: it stays as a record, and nothing may name it any more.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "decided": {
+          "description": "The date the decision was made. A run that asks decisions again shows it.",
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "additionalProperties": false
+    },
+
     "hotspot": {
+      "description": "A note pinned to part of the model: something unsettled, or, resolved, a decision and its reason. Free text, read by people; no tool acts on what it says.",
       "type": "object",
       "required": ["note", "target"],
       "properties": {
         "note": { "type": "string", "minLength": 1 },
         "target": { "$ref": "#/$defs/hotspotTarget" },
-        "resolved": { "type": "boolean" }
+        "resolved": { "type": "boolean" },
+        "settles": {
+          "description": "Since 6.5.0: the kinds of finding this answers about its target (a checker's own names, such as nothing-records), so that each is reported once and not again. A finding of another kind about the same target is still reported.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "decided": {
+          "description": "Since 6.5.0: the date the decision was made. A run that asks decisions again shows it.",
+          "type": "string",
+          "format": "date"
+        }
       },
       "additionalProperties": false
     }

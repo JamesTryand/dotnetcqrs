@@ -65,6 +65,11 @@ public sealed class DocumentMapper
 
     private MappingResult Run()
     {
+        if (_document.Aside is { } aside)
+        {
+            foreach (var error in aside.Errors) _report.Error(error);
+            foreach (var warning in aside.Warnings) _report.Warn(warning);
+        }
         CheckReferentialIntegrity();
         if (_report.HasErrors) throw new DocumentMappingException(_report);
 
@@ -1798,7 +1803,7 @@ public sealed class DocumentMapper
         if (_document.ActorLanes is { Count: > 0 })
             _report.Note($"{_document.ActorLanes.Count} actor lane(s) are design-time notation with no runtime concept here");
         if (_document.Hotspots is { Count: > 0 })
-            _report.Note($"{_document.Hotspots.Count} hotspot(s) are open questions about the model; not carried into generated code");
+            _report.Note($"{_document.Hotspots.Count} hotspot(s) are notes about the model; not carried into generated code");
         if (_document.Screens is { Count: > 0 })
             _report.Note($"{_document.Screens.Count} screen(s) have no runtime concept here");
         foreach (var (id, output) in (_document.Outputs ?? new Dictionary<string, OutputDef>()).OrderBy(o => o.Key, StringComparer.Ordinal))

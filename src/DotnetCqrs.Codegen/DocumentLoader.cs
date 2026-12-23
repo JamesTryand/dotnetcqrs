@@ -49,7 +49,7 @@ public static class DocumentLoader
         if (unsupported.Count > 0)
             throw new DocumentValidationException(unsupported);
 
-        return JsonSerializer.Deserialize<Document>(json, SerializerOptions)
-            ?? throw new InvalidOperationException("document parsed as JSON null");
+        return QuestionsAside.Apply(JsonSerializer.Deserialize<Document>(json, SerializerOptions)
+            ?? throw new InvalidOperationException("document parsed as JSON null"));
     }
 }
