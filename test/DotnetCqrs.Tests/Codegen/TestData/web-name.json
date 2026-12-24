@@ -1,0 +1,514 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.5.0",
+  "id": "web-name-example",
+  "name": "Web Name Example",
+  "description": "A text that becomes part of a web address (6.5.0): a stall has a name, which can be anything, and a slug, which must be usable in an address. A slug that is not is refused before anything is recorded. The scenarios are the rule's whole edge: every generator passes the same ones.",
+  "swimlanes": [
+    {
+      "id": "market",
+      "name": "Market",
+      "kind": "team"
+    }
+  ],
+  "events": {
+    "stall-opened": {
+      "name": "Stall Opened",
+      "swimlaneId": "market",
+      "aggregate": "stall",
+      "fields": [
+        {
+          "name": "stallId",
+          "type": "string"
+        },
+        {
+          "name": "slug",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ]
+    },
+    "stall-linked": {
+      "name": "Stall Linked",
+      "swimlaneId": "market",
+      "aggregate": "stall",
+      "fields": [
+        {
+          "name": "stallId",
+          "type": "string"
+        },
+        {
+          "name": "link",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "kind",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-stall": {
+      "name": "Open Stall",
+      "aggregate": "stall",
+      "fields": [
+        {
+          "name": "slug",
+          "type": "string",
+          "description": "the stall's web address"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "refuseWhen": [
+        {
+          "message": "a web address uses lower-case letters, digits and hyphens",
+          "all": [
+            {
+              "command": "slug",
+              "is": "notWebName"
+            }
+          ]
+        }
+      ]
+    },
+    "link-stall": {
+      "name": "Link Stall",
+      "aggregate": "stall",
+      "fields": [
+        {
+          "name": "link",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    }
+  },
+  "screens": {
+    "stalls-screen": {
+      "name": "Stalls"
+    }
+  },
+  "slices": [
+    {
+      "id": "open-stall-slice",
+      "name": "Open Stall",
+      "pattern": "stateChange",
+      "swimlaneId": "market",
+      "status": "created",
+      "screenId": "stalls-screen",
+      "commandId": "open-stall",
+      "eventIds": [
+        "stall-opened"
+      ],
+      "scenarios": [
+        {
+          "id": "letters",
+          "name": "Lower-case letters",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "shopwonderful",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-opened",
+                "data": {
+                  "slug": "shopwonderful",
+                  "name": "Shop Wonderful"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "hyphens-and-digits",
+          "name": "Hyphens and digits inside",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "shop-wonderful-2",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-opened",
+                "data": {
+                  "slug": "shop-wonderful-2",
+                  "name": "Shop Wonderful"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "one-character",
+          "name": "One character",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "a",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-opened",
+                "data": {
+                  "slug": "a",
+                  "name": "Shop Wonderful"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "longest",
+          "name": "63 characters, the most an address takes",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-opened",
+                "data": {
+                  "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "name": "Shop Wonderful"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "capitals-and-a-space",
+          "name": "Capitals and a space",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "Shop Wonderful",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "underscore",
+          "name": "An underscore",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "shop_1",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "hyphen-first",
+          "name": "A hyphen first",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "-shop",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "hyphen-last",
+          "name": "A hyphen last",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "shop-",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "accent",
+          "name": "An accented letter",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "café",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "line-break",
+          "name": "A line break at the end",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "shop\n",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "too-long",
+          "name": "64 characters",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        },
+        {
+          "id": "empty",
+          "name": "Nothing in it",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-stall",
+            "data": {
+              "slug": "",
+              "name": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "a web address uses lower-case letters, digits and hyphens"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "link-stall-slice",
+      "name": "Link Stall",
+      "pattern": "stateChange",
+      "swimlaneId": "market",
+      "status": "created",
+      "screenId": "stalls-screen",
+      "commandId": "link-stall",
+      "eventIds": [
+        "stall-linked"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "stall-linked"
+          ],
+          "when": [
+            {
+              "all": [
+                {
+                  "command": "link",
+                  "is": "webName"
+                }
+              ]
+            }
+          ],
+          "set": {
+            "stall-linked": {
+              "kind": "our own address"
+            }
+          },
+          "description": "Usable in an address."
+        },
+        {
+          "eventIds": [
+            "stall-linked"
+          ],
+          "when": [
+            {
+              "all": [
+                {
+                  "command": "link",
+                  "is": "notWebName"
+                }
+              ]
+            }
+          ],
+          "set": {
+            "stall-linked": {
+              "kind": "something else"
+            }
+          },
+          "description": "Filled in, and not usable."
+        },
+        {
+          "eventIds": [
+            "stall-linked"
+          ],
+          "set": {
+            "stall-linked": {
+              "kind": "none"
+            }
+          },
+          "description": "Not filled in: neither."
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "usable",
+          "name": "A link usable in an address",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "stall-opened",
+              "data": {
+                "slug": "shop",
+                "name": "Shop"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "link-stall",
+            "data": {
+              "link": "shopwonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-linked",
+                "data": {
+                  "link": "shopwonderful",
+                  "kind": "our own address"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "not-usable",
+          "name": "A link that is not",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "stall-opened",
+              "data": {
+                "slug": "shop",
+                "name": "Shop"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "link-stall",
+            "data": {
+              "link": "Shop Wonderful"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-linked",
+                "data": {
+                  "link": "Shop Wonderful",
+                  "kind": "something else"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "not-filled-in",
+          "name": "No link: neither",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "stall-opened",
+              "data": {
+                "slug": "shop",
+                "name": "Shop"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "link-stall",
+            "data": {}
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "stall-linked",
+                "data": {
+                  "kind": "none"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

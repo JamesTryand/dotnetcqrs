@@ -879,7 +879,7 @@ public sealed class DocumentMapper
     /// the aggregate's event fields (its state); a <c>command</c> field is one the command
     /// declares. <c>equals</c>/<c>notEquals</c> compare text, numbers and bools of one type;
     /// <c>contains</c> needs a list; a numeric comparison (3.11.0) compares a number with a
-    /// number; a pii field may only be tested for <c>set</c>/<c>notSet</c> (a rule never reads
+    /// number; <c>webName</c>/<c>notWebName</c> (6.5.0) read a text; a pii field may only be tested for <c>set</c>/<c>notSet</c> (a rule never reads
     /// personal data).</summary>
     private void CheckRefusals()
     {
@@ -918,6 +918,12 @@ public sealed class DocumentMapper
                         if (left.Pii)
                         {
                             _report.Error($"{owner}: {where} compares pii field \"{condition.Field}\"; a rule may only test pii for set or notSet");
+                            continue;
+                        }
+                        if (condition.Operator is "webName" or "notWebName")
+                        {
+                            if (left.Type != "text")
+                                _report.Error($"{owner}: {where}: {condition.Operator} reads a text, but \"{condition.Field}\" is {left.Type}");
                             continue;
                         }
                         if (condition.Operator is "lessThan" or "atMost" or "greaterThan" or "atLeast")

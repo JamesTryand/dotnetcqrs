@@ -715,6 +715,10 @@ sum). A scenario of kind `automation` lists every command sent for its last give
 automation with only such scenarios may send a command another slice already defines, if its `resultEventIds` are that
 slice's `eventIds`.
 
+A condition can ask whether a text is usable in a web address (schema 6.5.0 `is: webName`, `is: notWebName`): 1 to 63
+characters, `a` to `z`, `0` to `9` and `-`, no `-` first or last. An unset value is neither. It is refused over a field
+that is not a text, and over personal data.
+
 A link between two systems is tested in code only too, one end at a time, with
 no server or carrier:
 

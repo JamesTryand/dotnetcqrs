@@ -369,6 +369,8 @@ internal static class DeciderGenerator
         {
             "set" => $"{raw} is not null",
             "notSet" => $"{raw} is null",
+            "webName" => $"RefusalWebName({Value(c.Side, c.Field)})",
+            "notWebName" => $"{raw} is not null && !RefusalWebName({Value(c.Side, c.Field)})",
             "equals" => $"RefusalEquals({Value(c.Side, c.Field)}, {Operand(c.Operand!)})",
             "notEquals" => $"!RefusalEquals({Value(c.Side, c.Field)}, {Operand(c.Operand!)})",
             "contains" => $"RefusalContains({raw}, {Operand(c.Operand!)})",
@@ -461,6 +463,11 @@ internal static class DeciderGenerator
         b.AppendLine("    // Schema 3.11.0: numbers compare; anything else (an unset value) compares as null, so no rule holds.");
         b.AppendLine("    private static int? RefusalCompare(object? left, object? right) =>");
         b.AppendLine("        RefusalNumber(left) is { } l && RefusalNumber(right) is { } r ? l.CompareTo(r) : null;");
+        b.AppendLine();
+        b.AppendLine("    // webName (schema 6.5.0): 1 to 63 characters, only a-z, 0-9 and -, no - first or last.");
+        b.AppendLine("    private static bool RefusalWebName(object? value) =>");
+        b.AppendLine("        value is string { Length: >= 1 and <= 63 } text && text[0] != '-' && text[^1] != '-'");
+        b.AppendLine("            && text.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');");
         b.AppendLine();
         b.AppendLine("    private static bool RefusalContains(JsonElement? list, object? item) =>");
         b.AppendLine("        list is { ValueKind: JsonValueKind.Array } items && items.EnumerateArray().Any(e => RefusalEquals(RefusalValue(e), item));");

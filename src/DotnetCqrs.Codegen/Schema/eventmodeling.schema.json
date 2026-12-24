@@ -420,7 +420,7 @@
       "properties": {
         "state": { "type": "string", "minLength": 1 },
         "command": { "type": "string", "minLength": 1 },
-        "is": { "enum": ["set", "notSet"] },
+        "is": { "enum": ["set", "notSet", "webName", "notWebName"] },
         "equals": { "$ref": "#/$defs/refusalOperand" },
         "notEquals": { "$ref": "#/$defs/refusalOperand" },
         "contains": { "$ref": "#/$defs/refusalOperand" },
