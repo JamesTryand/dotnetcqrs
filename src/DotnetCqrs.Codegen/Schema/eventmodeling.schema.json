@@ -198,6 +198,7 @@
         "optional": { "type": "boolean" },
         "cardinality": { "$ref": "#/$defs/fieldCardinality" },
         "idAttribute": { "type": "boolean" },
+        "newId": { "type": "boolean", "description": "6.5.0: on a command's field: the id of something this command makes. Nobody is asked for it." },
         "pii": { "type": "boolean" },
         "piiSubject": { "type": "string", "minLength": 1 },
         "derivation": { "$ref": "#/$defs/fieldDerivation" },
