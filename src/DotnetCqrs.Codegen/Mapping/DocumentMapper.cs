@@ -24,7 +24,7 @@ namespace DotnetCqrs.Codegen.Mapping;
 /// <c>allOf</c>/<c>if</c>/<c>then</c> shapes, and the discriminated-union deserialization
 /// can't even construct a <see cref="StateChangeSlice"/> missing a required field.
 /// </summary>
-public sealed class DocumentMapper
+public sealed partial class DocumentMapper
 {
     private readonly Document _document;
     private readonly MappingOptions _options;
@@ -79,6 +79,8 @@ public sealed class DocumentMapper
         MapSlices();
         MapReadModels();
         MapForEachRows();
+        WarnRowsUnderAnothersId();
+        WarnAutomationOnlyStarts();
         CheckRefusals();
         if (_report.HasErrors) throw new DocumentMappingException(_report);
 
