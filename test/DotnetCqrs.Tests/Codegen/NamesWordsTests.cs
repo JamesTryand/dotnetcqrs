@@ -13,6 +13,10 @@ public class NamesWordsTests
     [InlineData("orderPDF", "order PDF")]
     [InlineData("HTTPRequestLog", "HTTP request log")]
     [InlineData("a", "a")]
-    public void An_aggregate_name_reads_as_words(string name, string words) =>
+    public void An_aggregate_name_reads_as_words(string name, string words)
+    {
         Assert.Equal(words, Names.Words(name));
+        // the registry's own refusals use the same words
+        Assert.Equal(words, DotnetCqrs.Deciders.DeciderRegistry.AggregateWords(name));
+    }
 }

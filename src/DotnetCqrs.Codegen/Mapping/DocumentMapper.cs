@@ -717,7 +717,7 @@ public sealed partial class DocumentMapper
             _eventAggregate[eventId] = aggregate;
 
             var hasFields = eventDef.Fields is { Count: > 0 };
-            CheckContinuation(id, cmd, eventId, eventDef, eventIds);
+            CheckContinuation(aggregate, id, cmd, eventId, eventDef, eventIds);
             var domainEvent = new Domain.Event
             {
                 Name = EventTypeName(eventId), NoFields = !hasFields, EndsStream = eventDef.EndsStream == true,
@@ -744,7 +744,7 @@ public sealed partial class DocumentMapper
 
     /// <summary>Refuses an event that continues a stream or carries one forward (schema 6.6.0) where the runtime could not
     /// do it: the other stream's id must be a text field of the event and of the command.</summary>
-    private void CheckContinuation(string commandId, CommandDef cmd, string eventId, EventDef ev, IReadOnlyList<string> eventIds)
+    private void CheckContinuation(string aggregate, string commandId, CommandDef cmd, string eventId, EventDef ev, IReadOnlyList<string> eventIds)
     {
         var (word, field) = ev.CarriesTo is null ? ("continues", ev.Continues) : ("carriesTo", ev.CarriesTo);
         if (field is null) return;
@@ -757,8 +757,8 @@ public sealed partial class DocumentMapper
         }
         if (ev.Continues is not null && eventIds.Count > 1)
             _report.Error($"command \"{commandId}\" opens a stream that continues another (\"{eventId}\"), so it can record nothing else");
-        if (ev.CarriesTo is not null && _document.Events?.Values.Any(o => o.Continues is not null && o.Aggregate == ev.Aggregate) != true)
-            _report.Error($"event \"{eventId}\" carries its state to another stream, but no event of \"{ev.Aggregate}\" continues one");
+        if (ev.CarriesTo is not null && _document.Events?.Any(o => o.Value.Continues is not null && _eventOwners.GetValueOrDefault(o.Key) == aggregate) != true)
+            _report.Error($"event \"{eventId}\" carries its state to another stream, but no event of \"{aggregate}\" continues one");
     }
 
     // ---- schema 3.3.0 / 3.12.0 outcomes ----

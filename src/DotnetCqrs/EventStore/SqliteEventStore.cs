@@ -436,14 +436,17 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
     public Task<string?> ContinuedByAsync(string aggregate, string aggregateId, CancellationToken ct = default) =>
         Locked(() => ContinuedByAsync(null, aggregate, aggregateId, ct), ct);
 
+    /// <summary>Written to use idx_events_continues.</summary>
+    internal const string ContinuedBySql = """
+        SELECT aggregate_id FROM events
+        WHERE aggregate = $aggregate AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.continues') END = $aggregateId
+        """;
+
     private async Task<string?> ContinuedByAsync(SqliteTransaction? transaction, string aggregate, string aggregateId, CancellationToken ct)
     {
         await using var command = _connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            SELECT aggregate_id FROM events
-            WHERE aggregate = $aggregate AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.continues') END = $aggregateId
-            """;
+        command.CommandText = ContinuedBySql;
         command.Parameters.AddWithValue("$aggregate", aggregate);
         command.Parameters.AddWithValue("$aggregateId", aggregateId);
         return (string?)await command.ExecuteScalarAsync(ct);

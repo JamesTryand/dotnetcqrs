@@ -190,6 +190,23 @@ public class ContinuationTests(PostgresFixture fx)
         Assert.Empty(await store.LoadStreamAsync("account", "x"));
     }
 
+    /// <summary>Asked inside the append, so it must use its index and never read the log.</summary>
+    [Fact]
+    public async Task Which_stream_continues_another_is_found_by_its_index()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"continues-{Guid.NewGuid():N}.db");
+        await using var store = await SqliteEventStore.OpenAsync(path);
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + SqliteEventStore.ContinuedBySql;
+        command.Parameters.AddWithValue("$aggregate", "a");
+        command.Parameters.AddWithValue("$aggregateId", "b");
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Contains("idx_events_continues", reader.GetString(3));
+    }
+
     private sealed record Forgetful(bool Exists)
     {
         public int Count { get; } = 3;
