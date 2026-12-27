@@ -1,0 +1,789 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.6.0",
+  "id": "brought-forward-example",
+  "name": "Brought Forward Example",
+  "description": "A stream split into years (6.6.0): a library member's record gets a stream for each year. The new year's first event names the year before it (continues), and deciding on it replays both. Closing the year before (carriesTo) brings its state forward, and the new year then starts from there. Every rule gives the same answer before the closing and after it.",
+  "swimlanes": [
+    {
+      "id": "library",
+      "name": "Library",
+      "kind": "team"
+    }
+  ],
+  "events": {
+    "record-opened": {
+      "name": "Record Opened",
+      "swimlaneId": "library",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "ownerId",
+          "type": "string"
+        },
+        {
+          "name": "limit",
+          "type": "integer"
+        }
+      ]
+    },
+    "limit-changed": {
+      "name": "Limit Changed",
+      "swimlaneId": "library",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "limit",
+          "type": "integer"
+        }
+      ]
+    },
+    "books-borrowed": {
+      "name": "Books Borrowed",
+      "swimlaneId": "library",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "books",
+          "type": "integer"
+        }
+      ]
+    },
+    "year-opened": {
+      "name": "Year Opened",
+      "swimlaneId": "library",
+      "aggregate": "memberRecord",
+      "continues": "previousId",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "previousId",
+          "type": "string"
+        }
+      ]
+    },
+    "year-closed": {
+      "name": "Year Closed",
+      "swimlaneId": "library",
+      "aggregate": "memberRecord",
+      "carriesTo": "nextId",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "nextId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-record": {
+      "name": "Open Record",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "ownerId",
+          "type": "string"
+        },
+        {
+          "name": "limit",
+          "type": "integer"
+        }
+      ]
+    },
+    "change-limit": {
+      "name": "Change Limit",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "limit",
+          "type": "integer"
+        }
+      ]
+    },
+    "borrow-books": {
+      "name": "Borrow Books",
+      "aggregate": "memberRecord",
+      "requiredOwnership": {
+        "stateField": "ownerId",
+        "message": "only the record's owner may do this"
+      },
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "books",
+          "type": "integer"
+        }
+      ],
+      "refuseWhen": [
+        {
+          "message": "that is more books than the limit",
+          "all": [
+            {
+              "command": "books",
+              "greaterThan": {
+                "state": "limit"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "open-year": {
+      "name": "Open Year",
+      "aggregate": "memberRecord",
+      "requiredOwnership": {
+        "stateField": "ownerId",
+        "message": "only the record's owner may do this"
+      },
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "previousId",
+          "type": "string"
+        }
+      ]
+    },
+    "close-year": {
+      "name": "Close Year",
+      "aggregate": "memberRecord",
+      "fields": [
+        {
+          "name": "recordId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "nextId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "screens": {
+    "member-screen": {
+      "name": "Member"
+    }
+  },
+  "slices": [
+    {
+      "id": "open-record-slice",
+      "name": "Open Record",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "member-screen",
+      "commandId": "open-record",
+      "eventIds": [
+        "record-opened"
+      ],
+      "scenarios": [
+        {
+          "id": "open-a-record",
+          "name": "Open a record",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-record",
+            "data": {
+              "recordId": "r-2027",
+              "ownerId": "jo",
+              "limit": 5
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "record-opened"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-limit-slice",
+      "name": "Change Limit",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "member-screen",
+      "commandId": "change-limit",
+      "eventIds": [
+        "limit-changed"
+      ],
+      "scenarios": [
+        {
+          "id": "change-the-limit",
+          "name": "Change the limit",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            }
+          ],
+          "when": {
+            "commandId": "change-limit",
+            "data": {
+              "recordId": "r-2027",
+              "limit": 8
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "limit-changed",
+                "data": {
+                  "limit": 8
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "closed-year-takes-nothing",
+          "name": "A closed year takes nothing more",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "stream": "r-2028",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            },
+            {
+              "eventId": "year-closed",
+              "data": {
+                "recordId": "r-2027",
+                "nextId": "r-2028"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "change-limit",
+            "data": {
+              "recordId": "r-2027",
+              "limit": 8
+            }
+          },
+          "then": {
+            "error": {
+              "message": "member record \"r-2027\" is closed: \"r-2028\" continues it"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "borrow-books-slice",
+      "name": "Borrow Books",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "member-screen",
+      "commandId": "borrow-books",
+      "eventIds": [
+        "books-borrowed"
+      ],
+      "scenarios": [
+        {
+          "id": "last-years-limit-holds",
+          "name": "Last year's limit holds in the new year",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "borrow-books",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "books": 6
+            }
+          },
+          "then": {
+            "error": {
+              "message": "that is more books than the limit"
+            }
+          }
+        },
+        {
+          "id": "late-change-counts",
+          "name": "A late change to last year counts at once",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            },
+            {
+              "eventId": "limit-changed",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "limit": 8
+              }
+            }
+          ],
+          "when": {
+            "commandId": "borrow-books",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "books": 6
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "books-borrowed",
+                "data": {
+                  "books": 6
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "limit-brought-forward",
+          "name": "The limit is brought forward when last year closes",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            },
+            {
+              "eventId": "limit-changed",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "limit": 8
+              }
+            },
+            {
+              "eventId": "year-closed",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "nextId": "r-2028"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "borrow-books",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "books": 9
+            }
+          },
+          "then": {
+            "error": {
+              "message": "that is more books than the limit"
+            }
+          }
+        },
+        {
+          "id": "owner-brought-forward",
+          "name": "The owner is brought forward too",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            },
+            {
+              "eventId": "year-closed",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "nextId": "r-2028"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "borrow-books",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "books": 5
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "books-borrowed"
+              }
+            ]
+          }
+        },
+        {
+          "id": "nobody-else-borrows",
+          "name": "Nobody else borrows on it",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            },
+            {
+              "eventId": "year-closed",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "nextId": "r-2028"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "borrow-books",
+            "actor": "al",
+            "data": {
+              "recordId": "r-2028",
+              "books": 1
+            }
+          },
+          "then": {
+            "error": {
+              "message": "only the record's owner may do this"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-year-slice",
+      "name": "Open Year",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "member-screen",
+      "commandId": "open-year",
+      "eventIds": [
+        "year-opened"
+      ],
+      "scenarios": [
+        {
+          "id": "open-the-next-year",
+          "name": "Open the next year",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            }
+          ],
+          "when": {
+            "commandId": "open-year",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "previousId": "r-2027"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "year-opened",
+                "data": {
+                  "previousId": "r-2027"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "nobody-continues-another-record",
+          "name": "Nobody continues another person's record",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            }
+          ],
+          "when": {
+            "commandId": "open-year",
+            "actor": "al",
+            "data": {
+              "recordId": "r-2028",
+              "previousId": "r-2027"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "only the record's owner may do this"
+            }
+          }
+        },
+        {
+          "id": "nothing-to-continue",
+          "name": "There is no such record to continue",
+          "kind": "error",
+          "given": [],
+          "when": {
+            "commandId": "open-year",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-2028",
+              "previousId": "r-2027"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "member record does not exist"
+            }
+          }
+        },
+        {
+          "id": "a-year-is-continued-once",
+          "name": "A year is continued once",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "stream": "r-2027",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "stream": "r-2028",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "open-year",
+            "actor": "jo",
+            "data": {
+              "recordId": "r-other",
+              "previousId": "r-2027"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "member record \"r-2027\" is already continued by \"r-2028\""
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "close-year-slice",
+      "name": "Close Year",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "member-screen",
+      "commandId": "close-year",
+      "eventIds": [
+        "year-closed"
+      ],
+      "scenarios": [
+        {
+          "id": "close-last-year",
+          "name": "Close last year",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            },
+            {
+              "eventId": "year-opened",
+              "stream": "r-2028",
+              "data": {
+                "recordId": "r-2028",
+                "previousId": "r-2027"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "close-year",
+            "data": {
+              "recordId": "r-2027",
+              "nextId": "r-2028"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "year-closed",
+                "data": {
+                  "nextId": "r-2028"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "only-into-the-year-that-continues-it",
+          "name": "A year closes only into the one that continues it",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "record-opened",
+              "data": {
+                "recordId": "r-2027",
+                "ownerId": "jo",
+                "limit": 5
+              }
+            }
+          ],
+          "when": {
+            "commandId": "close-year",
+            "data": {
+              "recordId": "r-2027",
+              "nextId": "r-2028"
+            }
+          },
+          "then": {
+            "error": {
+              "message": "member record \"r-2028\" does not continue \"r-2027\""
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -194,14 +194,7 @@ public static class ScenarioVerifier
         var aggregatePascal = GenerationSupport.ExportName(aggregate);
         var deciderTypeName = $"Generated.{aggregatePascal}.{aggregatePascal}Decider";
 
-        // `given` may name events from ANOTHER aggregate: an automation scenario's
-        // history is the trigger event, which lives on the stream that caused the
-        // reaction, not on the one the command targets. Seeding those here would make
-        // the decider fold an event it does not handle -- a failure about the fixture,
-        // not the domain. Only "own" events seed the fixture; "foreign" ones are
-        // simply not replayed (the harness doesn't need to know they existed).
-        var (own, _) = SplitGiven(index, aggregate, scenario.Given);
-        var streamId = StreamId(document, scenario.Given);
+        var streamId = NamedStream(document, commandId, payload, scenario.Given) ?? StreamId(document, scenario.Given);
         if (slice is AutomationSlice { ForEach: not null } each)
         {
             // The rows name the streams, not the trigger: the scenario's own command says which.
@@ -227,6 +220,13 @@ public static class ScenarioVerifier
             streamId = target!;
         }
         if (scenario.Stream is { } named) streamId = named;
+        // `given` may name events from ANOTHER aggregate: an automation scenario's
+        // history is the trigger event, which lives on the stream that caused the
+        // reaction, not on the one the command targets. Seeding those here would make
+        // the decider fold an event it does not handle -- a failure about the fixture,
+        // not the domain. Only "own" events seed the fixture; "foreign" ones are
+        // simply not replayed (the harness doesn't need to know they existed).
+        var (own, _) = SplitGiven(document, index, aggregate, scenario.Given, streamId);
 
         // The read models the command's authorization reads, built from every given event (a read model is
         // cross-cutting), each keyed for its own projection, as a view scenario's are.
@@ -460,15 +460,36 @@ public static class ScenarioVerifier
         return null;
     }
 
-    private static (List<GivenEventInput> Own, List<GivenEventInput> Foreign) SplitGiven(
-        GeneratedIndex index, string aggregate, IReadOnlyList<EventRef> given)
+    /// <summary>The command's own stream in a scenario whose given events say which streams they are on (schema 6.6.0
+    /// <c>eventRef.stream</c>): the id the command carries, or else the one its own events do. Null when no given event
+    /// names a stream: any id does then.</summary>
+    private static string? NamedStream(Document document, string commandId, JsonElement? payload, IReadOnlyList<EventRef> given)
     {
+        if (given.All(g => g.Stream is null)) return null;
+        foreach (var field in document.Commands?.GetValueOrDefault(commandId)?.Fields ?? [])
+            if (field.IdAttribute == true && StringField(payload, field.Name) is { Length: > 0 } id)
+                return id;
+        return StreamId(document, given.Where(g => g.Stream is null).ToList());
+    }
+
+    private static (List<GivenEventInput> Own, List<GivenEventInput> Foreign) SplitGiven(
+        Document document, GeneratedIndex index, string aggregate, IReadOnlyList<EventRef> given, string ownStream)
+    {
+        var several = given.Any(g => g.Stream is not null
+            || document.Events?.GetValueOrDefault(g.EventId) is { } ev && (ev.Continues ?? ev.CarriesTo) is not null);
         var own = new List<GivenEventInput>();
         var foreign = new List<GivenEventInput>();
         foreach (var g in given)
         {
             var type = index.EventType.GetValueOrDefault(g.EventId, g.EventId);
             var input = new GivenEventInput(type, g.Data?.GetRawText() ?? "{}");
+            if (several)
+                input = input with
+                {
+                    Stream = g.Stream ?? ownStream,
+                    Continues = document.Events?.GetValueOrDefault(g.EventId)?.Continues is { } field ? StringField(g.Data, field) : null,
+                    PiiFields = index.EventPiiFields.GetValueOrDefault(type),
+                };
             if (index.EventAggregate.TryGetValue(g.EventId, out var owner) && owner != aggregate)
                 foreign.Add(input);
             else

@@ -60,7 +60,12 @@ internal static class HostScenarioRunner
             var kms = new InMemoryKmsClient();
             host.Register(registry, kms);
 
-            if (scenario.Given.Count > 0)
+            if (scenario.Given.Any(g => g.Stream is not null))
+                // several streams (schema 6.6.0): one that closes leaves its state on the one that continues it
+                foreach (var g in scenario.Given)
+                    await registry.RecordGivenAsync(scenario.Aggregate, g.Stream!, 
+                        new NewEvent(g.Type, await SealPiiAsync(g.Data, g.PiiFields, kms, ct)), g.Continues, ct);
+            else if (scenario.Given.Count > 0)
                 await store.AppendAsync(scenario.Aggregate, scenario.StreamId, 0,
                     scenario.Given.Select(g => new NewEvent(g.Type, g.Data)).ToList(), ct);
 

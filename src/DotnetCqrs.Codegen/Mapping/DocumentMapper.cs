@@ -304,10 +304,29 @@ public sealed partial class DocumentMapper
         return ("", false);
     }
 
+    /// <summary>A given event's <c>stream</c> (schema 6.6.0) says something only in a command scenario: refused anywhere
+    /// else, where it would be ignored.</summary>
+    private void CheckScenarioStreams()
+    {
+        foreach (var slice in _document.Slices)
+            foreach (var scenario in slice.Scenarios ?? [])
+            {
+                IEnumerable<EventRef> misplaced = scenario switch
+                {
+                    StateChangeScenario s => s.Then.Events,
+                    ErrorScenario => [],
+                    _ => scenario.Given,
+                };
+                if (misplaced.Any(e => e.Stream is not null))
+                    _report.Error($"scenario \"{scenario.Id}\": stream is for a given event of a command scenario only");
+            }
+    }
+
     private void MapSlices()
     {
         _eventOwners = BuildEventOwners();
         _endsStreamEvents = BuildEndsStreamEvents();
+        CheckScenarioStreams();
 
         // stateChange slices first: an automation's dispatched command is only a
         // create when its target aggregate has no other beginning (see
@@ -674,6 +693,9 @@ public sealed partial class DocumentMapper
     private Domain.Command BuildCommand(string aggregate, string id, CommandDef cmd, IReadOnlyList<string> eventIds, bool once, bool requiresExisting,
         bool canBeginAgain = false, string? sliceId = null, IReadOnlyList<OutcomeDef>? outcomes = null)
     {
+        // decided on the stream it continues (schema 6.6.0), which must be there; that its own is not is the registry's
+        if (eventIds.Any(e => _document.Events?.GetValueOrDefault(e)?.Continues is not null))
+            (once, requiresExisting, canBeginAgain) = (false, true, false);
         var command = new Domain.Command
         {
             Name = CommandName(id),
@@ -695,7 +717,13 @@ public sealed partial class DocumentMapper
             _eventAggregate[eventId] = aggregate;
 
             var hasFields = eventDef.Fields is { Count: > 0 };
-            var domainEvent = new Domain.Event { Name = EventTypeName(eventId), NoFields = !hasFields, EndsStream = eventDef.EndsStream == true };
+            CheckContinuation(id, cmd, eventId, eventDef, eventIds);
+            var domainEvent = new Domain.Event
+            {
+                Name = EventTypeName(eventId), NoFields = !hasFields, EndsStream = eventDef.EndsStream == true,
+                Continues = eventDef.Continues is { } c ? Names.SanitizeName(c) : null,
+                CarriesTo = eventDef.CarriesTo is { } t ? Names.SanitizeName(t) : null,
+            };
             if (hasFields)
             {
                 domainEvent.Fields.AddRange(BuildFields($"event \"{eventId}\"", eventDef.Fields!));
@@ -712,6 +740,25 @@ public sealed partial class DocumentMapper
         if (outcomes is { Count: > 0 })
             command.Outcomes.AddRange(BuildOutcomes(sliceId!, command, outcomes));
         return command;
+    }
+
+    /// <summary>Refuses an event that continues a stream or carries one forward (schema 6.6.0) where the runtime could not
+    /// do it: the other stream's id must be a text field of the event and of the command.</summary>
+    private void CheckContinuation(string commandId, CommandDef cmd, string eventId, EventDef ev, IReadOnlyList<string> eventIds)
+    {
+        var (word, field) = ev.CarriesTo is null ? ("continues", ev.Continues) : ("carriesTo", ev.CarriesTo);
+        if (field is null) return;
+        foreach (var (what, fields) in new[] { ($"event \"{eventId}\"", ev.Fields), ($"command \"{commandId}\"", cmd.Fields) })
+        {
+            var f = (fields ?? []).FirstOrDefault(f => f.Name == field);
+            if (f is null || f.Type != "string" || Cardinality(f) == "list" || f.Pii == true)
+                _report.Error($"event \"{eventId}\" {word} the stream its \"{field}\" names, so {what} must have it as one " +
+                    "string field, not personal data");
+        }
+        if (ev.Continues is not null && eventIds.Count > 1)
+            _report.Error($"command \"{commandId}\" opens a stream that continues another (\"{eventId}\"), so it can record nothing else");
+        if (ev.CarriesTo is not null && _document.Events?.Values.Any(o => o.Continues is not null && o.Aggregate == ev.Aggregate) != true)
+            _report.Error($"event \"{eventId}\" carries its state to another stream, but no event of \"{ev.Aggregate}\" continues one");
     }
 
     // ---- schema 3.3.0 / 3.12.0 outcomes ----
@@ -1875,6 +1922,7 @@ public sealed partial class DocumentMapper
         foreach (var given in scenario.Given)
         {
             if (!_eventOwners.TryGetValue(given.EventId, out var owner) || owner != aggregate) continue;
+            if (given.Stream is not null) continue; // on another stream (schema 6.6.0)
             exists = !_endsStreamEvents.Contains(given.EventId);
         }
         return exists;

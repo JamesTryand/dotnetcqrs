@@ -29,7 +29,11 @@ public sealed record StreamEventInput(string Aggregate, string StreamId, string 
 /// (raw JSON) null when it gives none; neither is then compared.</summary>
 public sealed record SentCommandInput(string Aggregate, string Command, string StreamId, string? Data);
 
-public sealed record GivenEventInput(string Type, string Data);
+/// <summary>A command scenario's given event. Of the rest (schema 6.6.0), all null when no stream continues another:
+/// <c>Stream</c> is the stream it is on, <c>Continues</c> the one that stream continues, for the event that opens it, and
+/// <c>PiiFields</c> what to encrypt before recording it, as in <see cref="ViewGivenEventInput"/>.</summary>
+public sealed record GivenEventInput(
+    string Type, string Data, string? Stream = null, string? Continues = null, IReadOnlyDictionary<string, string>? PiiFields = null);
 
 /// <summary>A stateView scenario's given event, with a per-event row key already
 /// resolved for the main projection and each active scope's via-projection — see

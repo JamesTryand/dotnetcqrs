@@ -199,6 +199,13 @@ public sealed class Event
     /// Generator-synthesized state, not a schema concept of its own; see
     /// <c>eventmodelschema</c>'s <c>event.endsStream</c>.</summary>
     public bool EndsStream { get; init; }
+
+    /// <summary>The field (sanitized) naming the stream this event's own continues (schema 6.6.0); null for none.</summary>
+    public string? Continues { get; init; }
+
+    /// <summary>The field (sanitized) naming the stream this event, closing its own, brings the state forward into
+    /// (schema 6.6.0); null for none.</summary>
+    public string? CarriesTo { get; init; }
 }
 
 /// <summary>One payload/column field. <c>Type</c> is one of a minimal, target-agnostic

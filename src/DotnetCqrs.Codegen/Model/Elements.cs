@@ -10,7 +10,7 @@ namespace DotnetCqrs.Codegen.Model;
 public sealed record Swimlane(string Id, string Name, string Kind, string? Description);
 
 public sealed record EventDef(string Name, string SwimlaneId, string? Description, string? Aggregate, bool? EndsStream, IReadOnlyList<Field>? Fields,
-    PublicEventMarkerDef? Public = null);
+    PublicEventMarkerDef? Public = null, string? Continues = null, string? CarriesTo = null);
 
 /// <summary><c>RequiredRole</c>/<c>FieldGatedRole</c>/<c>RequiredOwnership</c>/<c>Scope</c>
 /// are schema 2.5.0's command-authorization declarations -- see

@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.5.0"
+      "default": "6.6.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -260,6 +260,16 @@
         "swimlaneId": { "$ref": "#/$defs/id" },
         "aggregate": { "type": "string", "minLength": 1 },
         "endsStream": { "type": "boolean", "default": false },
+        "continues": {
+          "type": "string",
+          "minLength": 1,
+          "description": "6.6.0: this event opens its stream as the continuation of another of the same aggregate, for good. Names the event's field holding that other stream's id. The command recording it carries the same field, records nothing else, and is decided on the other stream's state. Until that stream is brought forward here (carriesTo), deciding on this one replays both."
+        },
+        "carriesTo": {
+          "type": "string",
+          "minLength": 1,
+          "description": "6.6.0: this event closes its stream for good and brings its state forward. Names the event's field holding the id of the stream that continues it, which starts from that state from then on. The closed stream refuses every command. What starts the closing is a source, never in this document."
+        },
         "partitioned": { "type": "boolean", "default": true },
         "fields": {
           "type": "array",
@@ -267,6 +277,7 @@
         },
         "public": { "$ref": "#/$defs/publicEventMarker" }
       },
+      "not": { "required": ["continues", "carriesTo"] },
       "additionalProperties": false
     },
 
@@ -906,6 +917,11 @@
       "required": ["eventId"],
       "properties": {
         "eventId": { "$ref": "#/$defs/id" },
+        "stream": {
+          "type": "string",
+          "minLength": 1,
+          "description": "6.6.0: in a command scenario's given: the id of the stream the event was recorded on, when it is not the one the command goes to: a stream that one continues. Left out, it is the command's own."
+        },
         "data": { "type": "object", "description": "The event's fields in this example. In a scenario's then, each field named is what the event carries, null meaning the field is unset (6.4.1: left out, or null); a field not named is not stated." }
       },
       "additionalProperties": false

@@ -27,4 +27,19 @@ public sealed class Decider<TState>
     /// False (the default) keeps the old rule, any exception from <c>Decide</c> a refusal, for hand-written deciders
     /// until they move across. The generated deciders set it.</summary>
     public bool TypedRejections { get; init; }
+
+    /// <summary>The commands that open a stream continuing another of the same aggregate (<see cref="Continuation"/>),
+    /// each with the payload's field naming that stream. Such a command is decided on the other stream's state, its own
+    /// must be new, and a stream is continued once.</summary>
+    public IReadOnlyDictionary<string, string> Continues { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>The event types that close their stream and bring its state forward, each with the data's field naming
+    /// the stream that continues it. The event must be its command's last. A closed stream refuses every
+    /// command.</summary>
+    public IReadOnlyDictionary<string, string> CarriesTo { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Names the state <see cref="InitialState"/> and <see cref="Evolve"/> make: change it whenever either
+    /// changes. A state brought forward under another version is not read; the stream it came from is replayed instead,
+    /// slower and with the same answer. Needed with <see cref="CarriesTo"/>.</summary>
+    public string StateVersion { get; init; } = "";
 }

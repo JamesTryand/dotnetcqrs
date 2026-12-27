@@ -17,13 +17,27 @@ namespace DotnetCqrs.EventStore;
 public interface IEventStore : IPollSource, ICheckpointStore, IAsyncDisposable
 {
     /// <summary>Atomically validates <paramref name="expectedSequence"/> against the
-    /// stream's current length and appends <paramref name="events"/>. Sequences are
-    /// 1-based and contiguous, so the expected sequence equals the number of events
-    /// already in the stream. Throws <see cref="ConcurrencyException"/> on a mismatch.</summary>
+    /// stream's last sequence and appends <paramref name="events"/>. Sequences are
+    /// 1-based and contiguous (sequence 0 is <see cref="Continuation"/>'s, and never counted). Throws <see cref="ConcurrencyException"/> on a mismatch.</summary>
     Task<IReadOnlyList<Event>> AppendAsync(
         string aggregate, string aggregateId, long expectedSequence, IReadOnlyList<NewEvent> events, CancellationToken ct = default);
 
-    /// <summary>Returns all events of one stream in sequence order.</summary>
+    /// <summary><see cref="AppendAsync"/> for a decision that read other streams or brings a state forward
+    /// (<see cref="Continuation"/>): checks every head and writes all of it in one transaction. Throws
+    /// <see cref="ConcurrencyException"/> when any stream has moved. A store that does not implement it refuses such a
+    /// decision.</summary>
+    Task<IReadOnlyList<Event>> AppendDecidedAsync(DecidedAppend append, CancellationToken ct = default) =>
+        append.Unchanged.Count == 0 && append.Carry is null
+            ? AppendAsync(append.Aggregate, append.AggregateId, append.ExpectedSequence, append.Events, ct)
+            : throw new NotSupportedException($"{GetType().Name} cannot append a stream that continues another");
+
+    /// <summary>The stream that continues <paramref name="aggregateId"/> (<see cref="Continuation"/>), null when none
+    /// does.</summary>
+    Task<string?> ContinuedByAsync(string aggregate, string aggregateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} cannot say which stream continues another");
+
+    /// <summary>Returns all events of one stream in sequence order, a state brought forward to it first
+    /// (<see cref="Continuation.IsCarriedState"/>).</summary>
     Task<IReadOnlyList<Event>> LoadStreamAsync(string aggregate, string aggregateId, CancellationToken ct = default);
 
     /// <summary>Returns every event of <paramref name="types"/> with a position below <paramref name="before"/>, of

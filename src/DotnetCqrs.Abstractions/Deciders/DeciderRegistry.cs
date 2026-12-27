@@ -41,7 +41,12 @@ public sealed class DeciderRegistry(IEventStore store)
             Decide: (state, command) => decider.Decide((TState)state, command),
             Evolve: (state, ev) => decider.Evolve((TState)state, ev)!,
             Protector: protector,
-            TypedRejections: decider.TypedRejections);
+            TypedRejections: decider.TypedRejections,
+            Continues: decider.Continues,
+            CarriesTo: decider.CarriesTo,
+            StateVersion: decider.StateVersion,
+            Encode: state => StateJson.Encode((TState)state, PayloadSerializerOptions),
+            Decode: json => json.Deserialize<TState>(PayloadSerializerOptions)!);
     }
 
     /// <summary>
@@ -80,19 +85,28 @@ public sealed class DeciderRegistry(IEventStore store)
             Provenance = MetaString(resolvedMeta, "provenance") ?? command.Provenance,
         };
 
-        var stream = await store.LoadStreamAsync(aggregate, aggregateId, ct);
+        // the registry's own words: nobody else says what a stream continues
+        resolvedMeta.Remove(Continuation.ContinuesField);
+        resolvedMeta.Remove(Continuation.CarriedToField);
+
+        var replay = await Replay.LoadAsync(store, aggregate, aggregateId, decider.StateVersion, ct);
 
         // A command carrying a commandId whose events are already in this stream was applied
         // before: a redelivery (a reactor's or an external caller's follow-up replayed after a
         // crash). Return nothing rather than deciding it again. The check reads the stream the
         // decision is made from, so a duplicate racing the first is caught by the append's
         // expected sequence instead, and its retry lands here.
-        if (MetaString(resolvedMeta, "commandId") is { Length: > 0 } commandId && AlreadyApplied(stream, commandId))
+        if (MetaString(resolvedMeta, "commandId") is { Length: > 0 } commandId && AlreadyApplied(replay.Own, commandId))
             return [];
 
-        var state = decider.Initial();
-        foreach (var ev in stream)
-            state = decider.Evolve(state, ev);
+        if (replay.ClosedInto.Length > 0)
+            throw Refusal(new CommandRejectedException(
+                $"{AggregateWords(aggregate)} \"{aggregateId}\" is closed: \"{replay.ClosedInto}\" continues it"));
+        var opens = decider.Continues.TryGetValue(cmd.Name, out var continuesField);
+        if (opens)
+            replay = await OpeningAsync(decider, aggregate, aggregateId, Continuation.StringField(cmd.Payload, continuesField!), replay, ct);
+
+        var state = Fold(decider, replay);
 
         IReadOnlyList<NewEvent> newEvents;
         try
@@ -117,9 +131,19 @@ public sealed class DeciderRegistry(IEventStore store)
             .Select(ne => ne with { Data = Materialize(ne), Payload = null, Metadata = MergeMeta(ne.Metadata, resolvedMeta) })
             .ToList();
 
+        if (opens)
+        {
+            await CheckOpenedAsync(aggregate, replay, ct);
+            withMeta[0] = Mark(withMeta[0], Continuation.ContinuesField, replay.Continues);
+        }
+        var carry = await CarryAsync(decider, aggregate, aggregateId, replay, withMeta, ct);
+
         try
         {
-            return await store.AppendAsync(aggregate, aggregateId, stream.Count, withMeta, ct);
+            return replay.Previous.Count == 0 && carry is null
+                ? await store.AppendAsync(aggregate, aggregateId, replay.Last, withMeta, ct)
+                : await store.AppendDecidedAsync(
+                    new DecidedAppend(aggregate, aggregateId, replay.Last, withMeta, replay.Previous, carry), ct);
         }
         catch (Exception ex) when (ex is not ConcurrencyException and not ReadOnlyStoreException
                                    && InfrastructureFailure.IsInfrastructure(ex))
@@ -128,6 +152,111 @@ public sealed class DeciderRegistry(IEventStore store)
             // known (a concurrency conflict or a read-only store refused it before writing, and stay as they are).
             throw new AppendOutcomeUnknownException(ex);
         }
+    }
+
+    /// <summary>Records an event a scenario says has happened, as the command that recorded it would have, without deciding
+    /// anything: one that closes its stream leaves its state on the stream it names. <paramref name="continues"/> is the
+    /// stream the event's own continues, for one that opens it. For tests and <c>verify</c>, never for a running
+    /// system.</summary>
+    public async Task RecordGivenAsync(
+        string aggregate, string aggregateId, NewEvent ev, string? continues = null, CancellationToken ct = default)
+    {
+        if (!_deciders.TryGetValue(aggregate, out var decider))
+            throw new UnknownAggregateException(aggregate);
+        var replay = await Replay.LoadAsync(store, aggregate, aggregateId, decider.StateVersion, ct);
+        List<NewEvent> events = [string.IsNullOrEmpty(continues) ? ev : Mark(ev, Continuation.ContinuesField, continues)];
+        var carry = await CarryAsync(decider, aggregate, aggregateId, replay, events, ct);
+        await store.AppendDecidedAsync(new DecidedAppend(aggregate, aggregateId, replay.Last, events, [], carry), ct);
+    }
+
+    private static object Fold(ErasedDecider decider, Replay replay)
+    {
+        var state = replay.Start is { } start ? decider.Decode(start.State) : decider.Initial();
+        foreach (var ev in replay.Events)
+            state = decider.Evolve(state, ev);
+        return state;
+    }
+
+    /// <summary>The replay a command continuing another stream is decided on: the previous stream's, so its rules see what
+    /// they would have seen there.</summary>
+    private async Task<Replay> OpeningAsync(
+        ErasedDecider decider, string aggregate, string id, string previous, Replay own, CancellationToken ct)
+    {
+        if (own.Last != 0)
+            throw Refusal(new AlreadyExistsException($"{AggregateWords(aggregate)} already exists"));
+        if (previous.Length == 0 || previous == id)
+            throw Refusal(new CommandRejectedException($"a new {AggregateWords(aggregate)} must name the one it continues"));
+        return (await Replay.LoadAsync(store, aggregate, previous, decider.StateVersion, ct)).Then(aggregate, previous);
+    }
+
+    /// <summary>Refuses, once the domain's own rules have passed, to continue a stream that has no events or is continued
+    /// already.</summary>
+    private async Task CheckOpenedAsync(string aggregate, Replay replay, CancellationToken ct)
+    {
+        if (replay.Previous[0].Sequence == 0)
+            throw Refusal(new DoesNotExistException($"{AggregateWords(aggregate)} does not exist"));
+        if (await store.ContinuedByAsync(aggregate, replay.Continues, ct) is { } other)
+            throw Refusal(new CommandRejectedException(
+                $"{AggregateWords(aggregate)} \"{replay.Continues}\" is already continued by \"{other}\""));
+    }
+
+    /// <summary>The state a closing command leaves for the stream that continues this one, null when
+    /// <paramref name="events"/> close nothing. Folded again from the replay, never taken from the state Decide was given:
+    /// that one may hold personal data revealed for the decision.</summary>
+    private async Task<Carry?> CarryAsync(
+        ErasedDecider decider, string aggregate, string id, Replay replay, List<NewEvent> events, CancellationToken ct)
+    {
+        var closing = events.FindIndex(e => decider.CarriesTo.ContainsKey(e.Type));
+        if (closing < 0) return null;
+        if (closing != events.Count - 1)
+            throw new InvalidOperationException(
+                $"{events[closing].Type} closes {aggregate}/{id}, so it must be the command's last event");
+        var words = AggregateWords(aggregate);
+        var to = Continuation.StringField(events[closing].Data, decider.CarriesTo[events[closing].Type]);
+        if (to.Length == 0)
+            throw Refusal(new CommandRejectedException($"a closed {words} must name the one that continues it"));
+        if (replay.Continues.Length > 0 && !replay.Forwarded)
+            throw Refusal(new CommandRejectedException(
+                $"{words} \"{id}\" cannot be closed before the one it continues, \"{replay.Continues}\""));
+        var next = await store.LoadStreamAsync(aggregate, to, ct);
+        if (next.Count == 0 || Continuation.IsCarriedState(next[0])
+            || Continuation.StringField(next[0].Metadata, Continuation.ContinuesField) != id)
+            throw Refusal(new CommandRejectedException($"{words} \"{to}\" does not continue \"{id}\""));
+        if (decider.StateVersion.Length == 0)
+            throw new InvalidOperationException($"{aggregate} has no StateVersion, so its state cannot be brought forward");
+
+        var state = Fold(decider, replay);
+        var sequence = replay.Last;
+        foreach (var ev in events)
+            state = decider.Evolve(state, new Event(0, "", aggregate, id, ++sequence, ev.Type, ev.Data, ev.Metadata, ""));
+        events[closing] = Mark(events[closing], Continuation.CarriedToField, to);
+        return new Carry(to, new CarriedState(decider.Encode(state), decider.StateVersion, id, sequence));
+    }
+
+    private static NewEvent Mark(NewEvent ev, string key, string value) =>
+        ev with { Metadata = MergeMeta(ev.Metadata, new Dictionary<string, object> { [key] = value }) };
+
+    private static CommandRejectedException Refusal(CommandRejectedException ex)
+    {
+        Rejections.AddOrUpdate(ex, Rejections);
+        return ex;
+    }
+
+    /// <summary>An aggregate's name as the refusals write it: lower-case words, <c>customerContact</c> as "customer
+    /// contact", with a run of capitals such as "SKU" kept. The same words the generated deciders use.</summary>
+    public static string AggregateWords(string name)
+    {
+        var words = new List<string>();
+        var start = 0;
+        for (var i = 1; i < name.Length; i++)
+        {
+            var nextLower = i + 1 < name.Length && char.IsLower(name[i + 1]);
+            if (!char.IsUpper(name[i]) || (char.IsUpper(name[i - 1]) && !nextLower)) continue;
+            words.Add(name[start..i]);
+            start = i;
+        }
+        words.Add(name[start..]);
+        return string.Join(" ", words.Select(w => w.Length > 1 && w.ToUpperInvariant() == w ? w : w.ToLowerInvariant()));
     }
 
     /// <summary>Whether a command with <paramref name="commandId"/> has already produced events on the stream
@@ -234,5 +363,10 @@ public sealed class DeciderRegistry(IEventStore store)
         Func<object, Command, IReadOnlyList<NewEvent>> Decide,
         Func<object, Event, object> Evolve,
         IPiiProtector? Protector,
-        bool TypedRejections);
+        bool TypedRejections,
+        IReadOnlyDictionary<string, string> Continues,
+        IReadOnlyDictionary<string, string> CarriesTo,
+        string StateVersion,
+        Func<object, JsonElement> Encode,
+        Func<JsonElement, object> Decode);
 }

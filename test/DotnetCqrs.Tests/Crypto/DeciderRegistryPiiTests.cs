@@ -108,6 +108,41 @@ public class DeciderRegistryPiiTests
     }
 
     [Fact]
+    public async Task A_state_brought_forward_holds_the_envelope_even_when_the_closing_command_read_the_email()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var (kms, _) = MakeKms();
+        var customer = Customer();
+        var registry = new DeciderRegistry(store);
+        registry.Register("customer", new Decider<CustomerState>
+        {
+            StateVersion = "1",
+            Continues = new Dictionary<string, string> { ["OpenNext"] = "previousId" },
+            CarriesTo = new Dictionary<string, string> { ["Closed"] = "nextId" },
+            InitialState = customer.InitialState,
+            Evolve = customer.Evolve,
+            Decide = (state, cmd) => cmd.Name switch
+            {
+                "OpenNext" => [new NewEvent("NextOpened", cmd.Payload)],
+                "Close" when state.Email!.Value.Contains('@') => [new NewEvent("Closed", cmd.Payload)],
+                _ => customer.Decide(state, cmd),
+            },
+        }, new CustomerPiiProtector(kms));
+        await registry.HandleAsync("customer", "cust-1", Register("ada@example.com"));
+        await registry.HandleAsync("customer", "cust-2", new Command("OpenNext", """{"previousId":"cust-1"}"""));
+        await registry.HandleAsync("customer", "cust-1", new Command("Close", """{"nextId":"cust-2"}"""));
+
+        var carried = (await store.LoadStreamAsync("customer", "cust-2"))[0];
+        Assert.True(Continuation.IsCarriedState(carried));
+        Assert.DoesNotContain("ada@example.com", carried.Data);
+        Assert.Contains("\"$pii\"", carried.Data);
+
+        // and the next stream reads it from there
+        var greeted = Assert.Single(await registry.HandleAsync("customer", "cust-2", new Command("Greet", "{}")));
+        Assert.Contains("15", greeted.Data);
+    }
+
+    [Fact]
     public async Task Decide_can_validate_the_incoming_plaintext_before_anything_is_encrypted_or_appended()
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");

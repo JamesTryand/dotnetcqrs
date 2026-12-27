@@ -80,6 +80,32 @@ commands against `t1` can conflict and one is refused, the same guarantee
 an `UPDATE ... WHERE version = ?` gives you in CRUD. Two different tasks,
 `t1` and `t2`, never contend with each other — same as two unrelated rows.
 
+### A stream that would never end
+
+A decision replays its whole stream, so one that never ends gets slower every
+year. It can be split into periods, each a stream of its own:
+
+- **A new stream continues another.** Its first event names the one before it,
+  for good (the model's `continues`, schema 6.6.0). Until that one is closed, a
+  decision replays both, so a late correction there counts at once.
+- **Closing brings the state forward** (`carriesTo`). The closing event and the
+  state the old stream ended with are written together, the state at sequence 0
+  of the new stream. A replay then starts there. The closed stream refuses every
+  command, and is kept.
+- **The state is only ever a shortcut.** It names the version of the fold that
+  made it (`Decider.StateVersion`; the generated one is a hash of the fold), and
+  under any other version the old stream is replayed instead: the same answer,
+  slower. Sequence 0 is written once, so that stays so for streams already
+  brought forward. Changing a refusal does not change the version.
+
+Nothing else sees a sequence 0: consumers have had every event it stands for.
+`LoadStreamAsync` returns it first (`Continuation.IsCarriedState`), for code of
+your own that folds a stream. Personal data in it stays encrypted.
+
+A hand-written decider says the same with `Continues`, `CarriesTo` and
+`StateVersion`. Its state must read back from its own JSON: one that would not is
+refused at closing. What sends the closing command is a source, not the model's.
+
 ## Projections: your familiar query surface, rebuilt from facts
 
 This is the part that looks exactly like CRUD from the outside: a

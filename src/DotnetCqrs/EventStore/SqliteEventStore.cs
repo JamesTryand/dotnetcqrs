@@ -31,6 +31,9 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             UNIQUE (aggregate, aggregate_id, sequence)
         );
         CREATE INDEX IF NOT EXISTS idx_events_stream ON events (aggregate, aggregate_id, sequence);
+        -- Which stream continues which (Continuation). Unique: a stream is continued once.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_events_continues ON events (aggregate, CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.continues') END)
+            WHERE CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.continues') END IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS consumer_checkpoints (
             name     TEXT PRIMARY KEY,
@@ -208,15 +211,19 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
 
     /// <summary>
     /// Atomically validates <paramref name="expectedSequence"/> against the stream's
-    /// current length and appends <paramref name="events"/>. Sequences are 1-based
-    /// and contiguous, so the expected sequence equals the number of events already
-    /// in the stream.
+    /// last sequence and appends <paramref name="events"/>. Sequences are 1-based and contiguous.
     /// </summary>
-    public async Task<IReadOnlyList<Event>> AppendAsync(
-        string aggregate, string aggregateId, long expectedSequence, IReadOnlyList<NewEvent> events, CancellationToken ct = default)
+    public Task<IReadOnlyList<Event>> AppendAsync(
+        string aggregate, string aggregateId, long expectedSequence, IReadOnlyList<NewEvent> events, CancellationToken ct = default) =>
+        AppendDecidedAsync(new DecidedAppend(aggregate, aggregateId, expectedSequence, events, []), ct);
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<Event>> AppendDecidedAsync(DecidedAppend append, CancellationToken ct = default)
     {
         if (_readOnly) throw new ReadOnlyStoreException("append");
+        var (aggregate, aggregateId, expectedSequence, events, unchanged, carry) = append;
         if (events.Count == 0) return [];
+        Continuation.CheckNotReserved(events);
 
         await _appendLock.WaitAsync(ct);
         try
@@ -226,6 +233,27 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             var current = await CurrentSequenceAsync(transaction, aggregate, aggregateId, ct);
             if (current != expectedSequence)
                 throw new ConcurrencyException(aggregate, aggregateId, current, expectedSequence);
+            foreach (var head in unchanged)
+            {
+                var at = await CurrentSequenceAsync(transaction, head.Aggregate, head.AggregateId, ct);
+                if (at != head.Sequence)
+                    throw new ConcurrencyException(head.Aggregate, head.AggregateId, at, head.Sequence);
+            }
+            foreach (var newEvent in events)
+            {
+                // the registry has refused a second continuation: finding one here means it got there in between
+                var previous = Continuation.StringField(newEvent.Metadata, Continuation.ContinuesField);
+                if (previous.Length > 0 && await ContinuedByAsync(transaction, aggregate, previous, ct) is { } other)
+                    throw new ConcurrencyException(aggregate, other, 1, 0);
+            }
+            if (carry is not null)
+            {
+                // First, so the log's head is always an event consumers are given.
+                if (await ContinuedByAsync(transaction, aggregate, aggregateId, ct) != carry.To
+                    || await HasCarriedStateAsync(transaction, aggregate, carry.To, ct))
+                    throw new ConcurrencyException(aggregate, carry.To, 0, 0);
+                await InsertAsync(transaction, aggregate, carry.To, 0, new NewEvent(Continuation.CarriedStateType, carry.State.ToJson()), ct);
+            }
 
             var appended = new List<Event>(events.Count);
             var sequence = current;
@@ -255,7 +283,7 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             await using var command = _connection.CreateCommand();
             command.CommandText = """
                 SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
-                FROM events WHERE position > $after ORDER BY position LIMIT $limit
+                FROM events WHERE position > $after AND sequence > 0 ORDER BY position LIMIT $limit
                 """;
             command.Parameters.AddWithValue("$after", after);
             command.Parameters.AddWithValue("$limit", limit);
@@ -276,7 +304,7 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             await using var command = _connection.CreateCommand();
             command.CommandText = """
                 SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
-                FROM events WHERE position < $before AND type IN (SELECT value FROM json_each($types)) ORDER BY position
+                FROM events WHERE position < $before AND sequence > 0 AND type IN (SELECT value FROM json_each($types)) ORDER BY position
                 """;
             command.Parameters.AddWithValue("$before", before);
             command.Parameters.AddWithValue("$types", System.Text.Json.JsonSerializer.Serialize(types));
@@ -402,6 +430,33 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
                 results.Add(ReadEvent(reader));
             return results;
         }, ct);
+    }
+
+    /// <inheritdoc/>
+    public Task<string?> ContinuedByAsync(string aggregate, string aggregateId, CancellationToken ct = default) =>
+        Locked(() => ContinuedByAsync(null, aggregate, aggregateId, ct), ct);
+
+    private async Task<string?> ContinuedByAsync(SqliteTransaction? transaction, string aggregate, string aggregateId, CancellationToken ct)
+    {
+        await using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT aggregate_id FROM events
+            WHERE aggregate = $aggregate AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.continues') END = $aggregateId
+            """;
+        command.Parameters.AddWithValue("$aggregate", aggregate);
+        command.Parameters.AddWithValue("$aggregateId", aggregateId);
+        return (string?)await command.ExecuteScalarAsync(ct);
+    }
+
+    private static async Task<bool> HasCarriedStateAsync(SqliteTransaction transaction, string aggregate, string aggregateId, CancellationToken ct)
+    {
+        await using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(*) FROM events WHERE aggregate = $aggregate AND aggregate_id = $aggregateId AND sequence = 0";
+        command.Parameters.AddWithValue("$aggregate", aggregate);
+        command.Parameters.AddWithValue("$aggregateId", aggregateId);
+        return (long)(await command.ExecuteScalarAsync(ct))! > 0;
     }
 
     private static async Task<long> CurrentSequenceAsync(

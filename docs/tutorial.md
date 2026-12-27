@@ -923,6 +923,11 @@ Without it, a scenario whose command's authorization reads read models, or
 whose role the command's role declarations would check, fails, saying so,
 rather than passing a command the gateway would refuse.
 
+In a command scenario, a given event's `stream` (schema 6.6.0) is the stream it was
+recorded on, when that is not the command's own: a year that this one continues,
+say. One that closes its stream leaves its state on the stream it names, as its
+command would have (see [a stream that would never end](concepts.md#a-stream-that-would-never-end)).
+
 The generated host enforces the same declarations at its gateway with nothing
 to wire. When the document declares any command permission, `generate --host`
 writes `Program.cs` to pass `Generated.CommandAuthorization.AuthorizeAsync` to

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace DotnetCqrs.Codegen.Generation;
@@ -15,6 +16,9 @@ namespace DotnetCqrs.Codegen.Generation;
 /// </summary>
 internal static class DeciderGenerator
 {
+    // Stands where the state version goes until the code it is taken from has been written.
+    private const string StateVersionMark = "STATE-VERSION";
+
     public static GeneratedFile Generate(Domain.Domain domain)
     {
         var aggregate = GenerationSupport.ExportName(domain.Aggregate);
@@ -80,6 +84,17 @@ internal static class DeciderGenerator
         b.AppendLine($"        InitialState = () => new {aggregate}State({initArgs}),");
         b.AppendLine("        // hub K8: it refuses only with a CommandRejectedException, so anything else escaping Decide is a fault");
         b.AppendLine("        TypedRejections = true,");
+        // A stream continuing another, and one carried forward into it (schema 6.6.0): nothing without them.
+        var continues = domain.Commands.SelectMany(c => c.Events.Where(e => e.Continues is not null).Select(e => (c.Name, Field: e.Continues!))).ToList();
+        var carries = domain.Commands.SelectMany(c => c.Events).Where(e => e.CarriesTo is not null)
+            .Select(e => (e.Name, Field: e.CarriesTo!)).Distinct().ToList();
+        if (continues.Count > 0)
+        {
+            b.AppendLine($"        Continues = new Dictionary<string, string> {{ {string.Join(", ", continues.Select(c => $"[\"{c.Name}\"] = \"{c.Field}\""))} }},");
+            if (carries.Count > 0)
+                b.AppendLine($"        CarriesTo = new Dictionary<string, string> {{ {string.Join(", ", carries.Select(c => $"[\"{c.Name}\"] = \"{c.Field}\""))} }},");
+            b.AppendLine($"        StateVersion = \"{StateVersionMark}\",");
+        }
         b.AppendLine("        Decide = (state, cmd) =>");
         b.AppendLine("        {");
         b.AppendLine("            switch (cmd.Name)");
@@ -141,6 +156,7 @@ internal static class DeciderGenerator
         b.AppendLine("                    throw new CommandRejectedException($\"unknown command: {cmd.Name}\");");
         b.AppendLine("            }");
         b.AppendLine("        },");
+        var evolve = b.Length;
         b.AppendLine("        Evolve = (state, ev) =>");
         b.AppendLine("        {");
         b.AppendLine("            switch (ev.Type)");
@@ -176,6 +192,13 @@ internal static class DeciderGenerator
         b.AppendLine("            }");
         b.AppendLine("        },");
         b.AppendLine("    };");
+        if (continues.Count > 0)
+        {
+            // The version of the fold: a hash of the generated code that makes the state. A state made by any other code
+            // is then never read, whatever changed it, the generator included; a changed rule alone leaves it as it was.
+            var fold = $"{stateFlags}\n{stateFields}\n{initArgs}\n{b.ToString(evolve, b.Length - evolve)}".Replace("\r", "");
+            b.Replace(StateVersionMark, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fold)))[..16]);
+        }
 
         var emittedPayloadTypes = new HashSet<string>();
         var piiEvents = new List<(string TypeName, Domain.Event Event)>();

@@ -50,6 +50,9 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
             UNIQUE (aggregate, aggregate_id, sequence)
         );
         CREATE INDEX IF NOT EXISTS idx_events_stream ON events (aggregate, aggregate_id, sequence);
+        -- Which stream continues which (Continuation). Unique: a stream is continued once.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_events_continues ON events (aggregate, ((metadata::jsonb) ->> 'continues'))
+            WHERE metadata LIKE '%"continues"%';
 
         CREATE TABLE IF NOT EXISTS consumer_checkpoints (
             name     text PRIMARY KEY,
@@ -184,10 +187,16 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<Event>> AppendAsync(
-        string aggregate, string aggregateId, long expectedSequence, IReadOnlyList<NewEvent> events, CancellationToken ct = default)
+    public Task<IReadOnlyList<Event>> AppendAsync(
+        string aggregate, string aggregateId, long expectedSequence, IReadOnlyList<NewEvent> events, CancellationToken ct = default) =>
+        AppendDecidedAsync(new DecidedAppend(aggregate, aggregateId, expectedSequence, events, []), ct);
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<Event>> AppendDecidedAsync(DecidedAppend append, CancellationToken ct = default)
     {
+        var (aggregate, aggregateId, expectedSequence, events, unchanged, carry) = append;
         if (events.Count == 0) return [];
+        Continuation.CheckNotReserved(events);
 
         await using var connection = await _dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -204,6 +213,27 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
         var current = await CurrentSequenceAsync(connection, transaction, aggregate, aggregateId, ct);
         if (current != expectedSequence)
             throw new ConcurrencyException(aggregate, aggregateId, current, expectedSequence);
+        foreach (var head in unchanged)
+        {
+            var at = await CurrentSequenceAsync(connection, transaction, head.Aggregate, head.AggregateId, ct);
+            if (at != head.Sequence)
+                throw new ConcurrencyException(head.Aggregate, head.AggregateId, at, head.Sequence);
+        }
+        foreach (var newEvent in events)
+        {
+            // the registry has refused a second continuation: finding one here means it got there in between
+            var previous = Continuation.StringField(newEvent.Metadata, Continuation.ContinuesField);
+            if (previous.Length > 0 && await ContinuedByAsync(connection, transaction, aggregate, previous, ct) is { } other)
+                throw new ConcurrencyException(aggregate, other, 1, 0);
+        }
+        if (carry is not null)
+        {
+            // First, so the log's head is always an event consumers are given.
+            if (await ContinuedByAsync(connection, transaction, aggregate, aggregateId, ct) != carry.To
+                || await HasCarriedStateAsync(connection, transaction, aggregate, carry.To, ct))
+                throw new ConcurrencyException(aggregate, carry.To, 0, 0);
+            await InsertAsync(connection, transaction, aggregate, carry.To, 0, new NewEvent(Continuation.CarriedStateType, carry.State.ToJson()), ct);
+        }
 
         var appended = new List<Event>(events.Count);
         var sequence = current;
@@ -234,7 +264,7 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
-            FROM events WHERE position > @after ORDER BY position LIMIT @limit
+            FROM events WHERE position > @after AND sequence > 0 ORDER BY position LIMIT @limit
             """;
         command.Parameters.AddWithValue("@after", after);
         command.Parameters.AddWithValue("@limit", limit);
@@ -256,7 +286,7 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT position, id, aggregate, aggregate_id, sequence, type, data, metadata, created
-            FROM events WHERE position < @before AND type = ANY(@types) ORDER BY position
+            FROM events WHERE position < @before AND sequence > 0 AND type = ANY(@types) ORDER BY position
             """;
         command.Parameters.AddWithValue("@before", before);
         command.Parameters.AddWithValue("@types", types.ToArray());
@@ -419,6 +449,36 @@ public sealed class PostgresEventStore : IEventStore, IDeadLetterStore, IReactio
         while (await reader.ReadAsync(ct))
             results.Add(ReadEvent(reader));
         return results;
+    }
+
+    /// <inheritdoc/>
+    public async Task<string?> ContinuedByAsync(string aggregate, string aggregateId, CancellationToken ct = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        return await ContinuedByAsync(connection, null, aggregate, aggregateId, ct);
+    }
+
+    private static async Task<string?> ContinuedByAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string aggregate, string aggregateId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT aggregate_id FROM events
+            WHERE aggregate = @aggregate AND metadata LIKE '%"continues"%' AND ((metadata::jsonb) ->> 'continues') = @aggregateId
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@aggregate", aggregate);
+        command.Parameters.AddWithValue("@aggregateId", aggregateId);
+        return (string?)await command.ExecuteScalarAsync(ct);
+    }
+
+    private static async Task<bool> HasCarriedStateAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string aggregate, string aggregateId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT COUNT(*) FROM events WHERE aggregate = @aggregate AND aggregate_id = @aggregateId AND sequence = 0",
+            connection, transaction);
+        command.Parameters.AddWithValue("@aggregate", aggregate);
+        command.Parameters.AddWithValue("@aggregateId", aggregateId);
+        return (long)(await command.ExecuteScalarAsync(ct))! > 0;
     }
 
     private static async Task<long> CurrentSequenceAsync(
