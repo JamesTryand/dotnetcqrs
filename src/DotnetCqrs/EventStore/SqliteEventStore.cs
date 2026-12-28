@@ -94,6 +94,13 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             UNIQUE (consumer, event_id)
         );
         CREATE INDEX IF NOT EXISTS idx_extcall_outbox_due ON extcall_outbox (consumer, next_attempt_at);
+        -- The position each of an external caller's rules starts after: earlier events are history, never called for.
+        CREATE TABLE IF NOT EXISTS extcall_starts (
+            consumer   TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            position   INTEGER NOT NULL,
+            PRIMARY KEY (consumer, event_type)
+        );
 
         -- The general outbox (IOutbox): work a consumer recorded, done by an OutboxWorker once due.
         CREATE TABLE IF NOT EXISTS outbox (
@@ -863,6 +870,41 @@ public sealed class SqliteEventStore : IEventStore, IDeadLetterStore, IReactionR
             command.CommandText = "DELETE FROM extcall_outbox WHERE id = $id";
             command.Parameters.AddWithValue("$id", id);
             await command.ExecuteNonQueryAsync(ct);
+        }, ct);
+    }
+
+    public async Task<IReadOnlyDictionary<string, long>> StartsAsync(string consumer, CancellationToken ct = default)
+    {
+        return await Locked(async () =>
+        {
+            await using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT event_type, position FROM extcall_starts WHERE consumer = $consumer";
+            command.Parameters.AddWithValue("$consumer", consumer);
+            var starts = new Dictionary<string, long>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                starts[reader.GetString(0)] = reader.GetInt64(1);
+            return (IReadOnlyDictionary<string, long>)starts;
+        }, ct);
+    }
+
+    public async Task RecordStartsAsync(string consumer, IReadOnlyDictionary<string, long> starts, CancellationToken ct = default)
+    {
+        if (_readOnly) throw new ReadOnlyStoreException("record where an external caller's rules start");
+        await Locked(async () =>
+        {
+            foreach (var (eventType, position) in starts)
+            {
+                await using var command = _connection.CreateCommand();
+                command.CommandText = """
+                    INSERT INTO extcall_starts (consumer, event_type, position) VALUES ($consumer, $eventType, $position)
+                    ON CONFLICT (consumer, event_type) DO NOTHING
+                    """;
+                command.Parameters.AddWithValue("$consumer", consumer);
+                command.Parameters.AddWithValue("$eventType", eventType);
+                command.Parameters.AddWithValue("$position", position);
+                await command.ExecuteNonQueryAsync(ct);
+            }
         }, ct);
     }
 

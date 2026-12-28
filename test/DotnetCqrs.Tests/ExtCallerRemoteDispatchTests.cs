@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using DotnetCqrs.Consumers;
 using DotnetCqrs.Deciders;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.ExtCalling;
@@ -85,9 +86,9 @@ public sealed class ExtCallerRemoteDispatchTests : IAsyncDisposable
         if (File.Exists(_targetPath)) File.Delete(_targetPath);
     }
 
-    private ExtCallerConsumer BuildConsumer(
+    private Task<ExtCallerConsumer> BuildConsumerAsync(
         SqliteEventStore sourceStore, HttpStatusCode thirdPartyStatus = HttpStatusCode.OK, string thirdPartyBody = "approved")
-        => new(new ExtCallerConfig
+        => ExtCallerConsumer.RegisterAsync(new ConsumerEngine(sourceStore, sourceStore), new ExtCallerConfig
         {
             Name = "verify",
             Rules = [EchoRule()],
@@ -100,7 +101,7 @@ public sealed class ExtCallerRemoteDispatchTests : IAsyncDisposable
     public async Task A_follow_up_is_applied_as_a_real_event_on_the_target_instance_over_http()
     {
         await using var source = await SqliteEventStore.OpenAsync(":memory:");
-        var consumer = BuildConsumer(source);
+        var consumer = await BuildConsumerAsync(source);
 
         var appended = await source.AppendAsync("order", "o1", 0, [new NewEvent("OrderPlaced", "{}")]);
         await consumer.ApplyAsync(appended[0], CancellationToken.None);
@@ -116,7 +117,7 @@ public sealed class ExtCallerRemoteDispatchTests : IAsyncDisposable
     public async Task The_causing_events_id_crosses_the_hop_as_causation_metadata_on_the_target_event()
     {
         await using var source = await SqliteEventStore.OpenAsync(":memory:");
-        var consumer = BuildConsumer(source);
+        var consumer = await BuildConsumerAsync(source);
 
         var appended = await source.AppendAsync("order", "o1", 0, [new NewEvent("OrderPlaced", "{}")]);
         await consumer.ApplyAsync(appended[0], CancellationToken.None);
@@ -136,7 +137,7 @@ public sealed class ExtCallerRemoteDispatchTests : IAsyncDisposable
         await using var source = await SqliteEventStore.OpenAsync(":memory:");
         // seed the target so its CreateTask is rejected ("already exists")
         await _targetRegistry.HandleAsync("task", "verify-o1", new Command("CreateTask", """{"title":"pre"}"""));
-        var consumer = BuildConsumer(source);
+        var consumer = await BuildConsumerAsync(source);
 
         var appended = await source.AppendAsync("order", "o1", 0, [new NewEvent("OrderPlaced", "{}")]);
         await consumer.ApplyAsync(appended[0], CancellationToken.None); // must not throw

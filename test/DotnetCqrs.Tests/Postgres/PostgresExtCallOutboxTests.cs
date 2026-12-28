@@ -1,4 +1,5 @@
 using System.Net;
+using DotnetCqrs.Consumers;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.ExtCalling;
 using DotnetCqrs.Postgres;
@@ -38,11 +39,11 @@ public class PostgresExtCallOutboxTests(PostgresFixture fx)
         }
     }
 
-    private static (ExtCallerConsumer Consumer, FakeHandler Handler) Build(
+    private static async Task<(ExtCallerConsumer Consumer, FakeHandler Handler)> BuildAsync(
         PostgresEventStore store, IFollowUpDispatcher dispatcher, TimeProvider? time = null, RetryPolicy? retry = null)
     {
         var handler = new FakeHandler();
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify",
             Rules =
@@ -70,7 +71,7 @@ public class PostgresExtCallOutboxTests(PostgresFixture fx)
         Skip.IfNot(fx.Available, fx.SkipReason);
         await using var store = await PostgresEventStore.OpenAsync(await fx.NewSchemaAsync());
         var dispatcher = new FakeDispatcher((_, _) => null);
-        var (consumer, handler) = Build(store, dispatcher);
+        var (consumer, handler) = await BuildAsync(store, dispatcher);
         var placed = await PlacedAsync(store);
 
         await consumer.ApplyAsync(placed, CancellationToken.None);
@@ -92,7 +93,7 @@ public class PostgresExtCallOutboxTests(PostgresFixture fx)
         var clock = new ExtCallerTests.ManualClock(new DateTimeOffset(2026, 10, 14, 9, 0, 0, TimeSpan.Zero));
         // b-o1 conflicts on its first three dispatches (all at once), then applies.
         var dispatcher = new FakeDispatcher((f, attempt) => f.Id == "b-o1" && attempt <= 3 ? new ConcurrencyException("task", f.Id, 2, 1) : null);
-        var (consumer, handler) = Build(store, dispatcher, clock, new RetryPolicy(MaxAttempts: 3, Backoff: TimeSpan.FromMinutes(5)));
+        var (consumer, handler) = await BuildAsync(store, dispatcher, clock, new RetryPolicy(MaxAttempts: 3, Backoff: TimeSpan.FromMinutes(5)));
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -116,7 +117,7 @@ public class PostgresExtCallOutboxTests(PostgresFixture fx)
         Skip.IfNot(fx.Available, fx.SkipReason);
         await using var store = await PostgresEventStore.OpenAsync(await fx.NewSchemaAsync());
         var dispatcher = new FakeDispatcher((f, _) => f.Id == "a-o1" ? new ConcurrencyException("task", f.Id, 2, 1) : null);
-        var (consumer, _) = Build(store, dispatcher);
+        var (consumer, _) = await BuildAsync(store, dispatcher);
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -133,17 +134,52 @@ public class PostgresExtCallOutboxTests(PostgresFixture fx)
         var log = await fx.NewSchemaAsync();
         await using (var store = await PostgresEventStore.OpenAsync(log))
         {
-            var (consumer, handler) = Build(store, new FakeDispatcher((_, _) => null));
+            var (consumer, handler) = await BuildAsync(store, new FakeDispatcher((_, _) => null));
             await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
             Assert.Equal(0, handler.CallCount);
         }
         await using var reopened = await PostgresEventStore.OpenAsync(log);
         var dispatcher = new FakeDispatcher((_, _) => null);
-        var (again, againHandler) = Build(reopened, dispatcher);
+        var (again, againHandler) = await BuildAsync(reopened, dispatcher);
 
         await again.Worker.ProcessDueAsync();
 
         Assert.Equal(1, againHandler.CallCount);
         Assert.Equal(["a-o1", "b-o1"], dispatcher.Applied);
+    }
+
+    [SkippableFact]
+    public async Task A_new_caller_makes_no_call_for_what_happened_before_it_and_a_restart_does_not_move_its_start()
+    {
+        Skip.IfNot(fx.Available, fx.SkipReason);
+        var log = await fx.NewSchemaAsync();
+        await using (var store = await PostgresEventStore.OpenAsync(log))
+        {
+            await PlacedAsync(store); // o1: before the caller
+            await BuildAsync(store, new FakeDispatcher((_, _) => null)); // stopped before its first pass
+            await store.AppendAsync("order", "o2", 0, [new NewEvent("OrderPlaced", "{}")]);
+        }
+        await using var reopened = await PostgresEventStore.OpenAsync(log);
+        var dispatcher = new FakeDispatcher((_, _) => null);
+        var (consumer, handler) = await BuildAsync(reopened, dispatcher);
+
+        foreach (var ev in await reopened.PollAsync(0, 10)) await consumer.ApplyAsync(ev, CancellationToken.None);
+        await consumer.Worker.ProcessDueAsync();
+
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(["a-o2", "b-o2"], dispatcher.Applied);
+    }
+
+    [SkippableFact]
+    public async Task A_recorded_start_stands_when_recorded_again()
+    {
+        Skip.IfNot(fx.Available, fx.SkipReason);
+        await using var store = await PostgresEventStore.OpenAsync(await fx.NewSchemaAsync());
+        await store.RecordStartsAsync("extcall:charge", new Dictionary<string, long> { ["OrderPlaced"] = 3 });
+
+        await store.RecordStartsAsync("extcall:charge", new Dictionary<string, long> { ["OrderPlaced"] = 9, ["OrderCancelled"] = 9 });
+
+        Assert.Equal(new Dictionary<string, long> { ["OrderPlaced"] = 3, ["OrderCancelled"] = 9 }, await store.StartsAsync("extcall:charge"));
+        Assert.Empty(await store.StartsAsync("extcall:other"));
     }
 }

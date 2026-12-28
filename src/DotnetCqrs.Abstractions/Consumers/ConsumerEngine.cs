@@ -119,6 +119,12 @@ public sealed partial class ConsumerEngine : IReadModelChangeFeed
             _consumers.Add(new Registration(consumer, checkpoints));
     }
 
+    /// <summary>Where the log ends, or null when the source cannot say.</summary>
+    internal Task<long?> HeadPositionAsync(CancellationToken ct) => _source.HeadPositionAsync(ct);
+
+    /// <summary>The position saved for <paramref name="name"/> in the engine's own store; 0 when it has never run.</summary>
+    internal Task<long> CheckpointAsync(string name, CancellationToken ct) => _checkpoints.CheckpointAsync(name, ct);
+
     /// <summary>Drops the consumer with <paramref name="name"/> (no-op if absent). The
     /// durable checkpoint is kept, so re-registering later resumes where it left off.</summary>
     public void Unregister(string name)

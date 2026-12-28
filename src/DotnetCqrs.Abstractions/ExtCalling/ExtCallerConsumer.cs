@@ -63,6 +63,12 @@ public sealed class ExtCallerConfig
 /// Run the worker beside the engine (<c>_ = consumer.Worker.RunAsync(ct)</c>). A permanently failing rule dead-letters,
 /// as before.</para>
 ///
+/// <para><b>Where a rule starts.</b> A rule calls out only for events after its start, recorded in the outbox the first
+/// time the rule is seen: the end of the log for a caller that has never run (so a new caller never repeats old calls: an
+/// old charge taken again), the caller's own position for one that has (so an upgrade still makes every call it owes, and a
+/// rule added beside running ones starts where they are). <see cref="Rule.Backfill"/> takes the past on purpose. A start
+/// never moves once recorded. <see cref="RegisterAsync"/> is the only way to make a caller, so none is without one.</para>
+///
 /// Each follow-up carries a commandId derived from this consumer, the source event and the
 /// follow-up's index. Dispatched in-process (<see cref="InProcessFollowUpDispatcher"/>), a
 /// redelivered follow-up is skipped by <see cref="DeciderRegistry.HandleWithMetaAsync"/>, which
@@ -76,8 +82,23 @@ public sealed class ExtCallerConsumer : IConsumer
 {
     private readonly ExtCallerConfig _config;
     private readonly Dictionary<string, Rule> _rules;
+    private IReadOnlyDictionary<string, long> _starts = new Dictionary<string, long>();
 
-    public ExtCallerConsumer(ExtCallerConfig config)
+    /// <summary>Makes a caller, records where each of its rules starts, and registers it on <paramref name="engine"/>,
+    /// checkpointed in the engine's own store. Await it before the host takes commands: an event committed once this has
+    /// returned is called for, one already in the log is not (see "Where a rule starts" above). On the writer only, as it
+    /// writes to the outbox.</summary>
+    /// <exception cref="InvalidOperationException">The log cannot say where it ends, or a rule that says
+    /// <see cref="Rule.Backfill"/> is new to a caller that has already run.</exception>
+    public static async Task<ExtCallerConsumer> RegisterAsync(ConsumerEngine engine, ExtCallerConfig config, CancellationToken ct = default)
+    {
+        var consumer = new ExtCallerConsumer(config);
+        consumer._starts = await consumer.RecordStartsAsync(engine, ct);
+        engine.Register(consumer);
+        return consumer;
+    }
+
+    private ExtCallerConsumer(ExtCallerConfig config)
     {
         _config = config;
 
@@ -100,8 +121,34 @@ public sealed class ExtCallerConsumer : IConsumer
     public async Task ApplyAsync(Event ev, CancellationToken ct)
     {
         if (!_rules.ContainsKey(ev.Type)) return;
+        if (ev.Position <= _starts[ev.Type]) return; // before the rule's start: history, not a call to make
         await _config.Outbox.EnqueueAsync(Name, ev, _config.Time.GetUtcNow(), ct);
         Worker.Nudge();
+    }
+
+    private async Task<IReadOnlyDictionary<string, long>> RecordStartsAsync(ConsumerEngine engine, CancellationToken ct)
+    {
+        var known = await _config.Outbox.StartsAsync(Name, ct);
+        var unseen = _rules.Values.Where(rule => !known.ContainsKey(rule.EventType)).ToList();
+        if (unseen.Count == 0) return known;
+
+        var position = await engine.CheckpointAsync(Name, ct);
+        var starts = new Dictionary<string, long>();
+        foreach (var rule in unseen)
+        {
+            if (rule.Backfill && position > 0)
+                throw new InvalidOperationException(
+                    $"extcaller {_config.Name}: the rule for '{rule.EventType}' says Backfill, but this caller has already run: give the rule a caller (Name) of its own");
+            starts[rule.EventType] = rule.Backfill ? 0
+                : position > 0 ? position
+                : await engine.HeadPositionAsync(ct) ?? throw new InvalidOperationException(
+                    $"extcaller {_config.Name}: the engine's source cannot say where the log ends (HeadPositionAsync), so where the rule for '{rule.EventType}' starts is not known");
+        }
+        await _config.Outbox.RecordStartsAsync(Name, starts, ct);
+        known = await _config.Outbox.StartsAsync(Name, ct); // what stands, if another got there first
+        foreach (var rule in unseen)
+            _config.Logger?.Invoke($"rule starts: consumer={Name} event={rule.EventType} after={known[rule.EventType]}");
+        return known;
     }
 
     // Deterministic by construction: the same cause redelivered derives the same id.

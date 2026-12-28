@@ -17,6 +17,13 @@ worker calls out, retries after `RetryPolicy.Backoff` up to `MaxAttempts`, keeps
 dispatches them in order. A follow-up refused for a concurrency conflict (`ConcurrencyException`, or a gateway's 409)
 is dispatched again at once up to three times, then retried like a failed call, without calling out again.
 
+**From 0.62.0, a new caller starts from now.** Make it with `await ExtCallerConsumer.RegisterAsync(engine, config)`,
+before the host takes commands: it records where each rule starts, and registers the caller on the engine. A caller that
+has never run starts at the end of the log, so adding one to a system with history repeats no old call; one that has
+run, on any release, makes every call it still owes. `Backfill = true` on a rule calls for the past too, and is refused
+on a caller that has already run: give that rule a caller (`Name`) of its own. Before 0.62.0 a new caller called for
+every matching event in the log.
+
 ## What already matches, for free
 
 Checked directly, not assumed:

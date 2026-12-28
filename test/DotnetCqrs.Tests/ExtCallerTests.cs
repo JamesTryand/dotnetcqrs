@@ -1,4 +1,5 @@
 using System.Net;
+using DotnetCqrs.Consumers;
 using DotnetCqrs.Deciders;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.ExtCalling;
@@ -65,7 +66,7 @@ public class ExtCallerTests
         var (_, registry) = SetUpRegistry(store);
         var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("approved") });
         var http = new HttpClient(handler);
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [EchoRule()], Http = http, Dispatcher = new InProcessFollowUpDispatcher(registry), DeadLetters = store, Outbox = store,
         });
@@ -86,7 +87,7 @@ public class ExtCallerTests
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var (_, registry) = SetUpRegistry(store);
         var handler = new FakeHandler(_ => throw new InvalidOperationException("must not be called"));
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [EchoRule()], Http = new HttpClient(handler), Dispatcher = new InProcessFollowUpDispatcher(registry), DeadLetters = store, Outbox = store,
         });
@@ -105,7 +106,7 @@ public class ExtCallerTests
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var (_, registry) = SetUpRegistry(store);
         var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify",
             Rules = [EchoRule()],
@@ -148,7 +149,7 @@ public class ExtCallerTests
             BuildRequest = _ => new HttpRequestMessage(HttpMethod.Get, "https://example.invalid/"),
             HandleResponse = (_, _) => throw new InvalidOperationException("malformed response"),
         };
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [rule], Http = new HttpClient(handler), Dispatcher = new InProcessFollowUpDispatcher(registry), DeadLetters = store, Outbox = store,
         });
@@ -170,7 +171,7 @@ public class ExtCallerTests
         await registry.HandleAsync("task", "verify-o1", new Command("CreateTask", """{"title":"x"}"""));
 
         var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("y") });
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [EchoRule()], Http = new HttpClient(handler), Dispatcher = new InProcessFollowUpDispatcher(registry), DeadLetters = store, Outbox = store,
         });
@@ -184,25 +185,27 @@ public class ExtCallerTests
     }
 
     [Fact]
-    public void Two_rules_claiming_the_same_event_type_are_rejected_at_construction()
+    public async Task Two_rules_claiming_the_same_event_type_are_rejected()
     {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var rule = EchoRule();
-        Assert.Throws<ArgumentException>(() => new ExtCallerConsumer(new ExtCallerConfig
+        await Assert.ThrowsAsync<ArgumentException>(() => ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify",
             Rules = [rule, rule],
             Http = new HttpClient(),
             Dispatcher = null!,
-            DeadLetters = null!, Outbox = null!,
+            DeadLetters = store, Outbox = store,
         }));
     }
 
     [Fact]
-    public void The_checkpoint_key_is_prefixed_with_extcall()
+    public async Task The_checkpoint_key_is_prefixed_with_extcall()
     {
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
-            Name = "verify", Rules = [], Http = new HttpClient(), Dispatcher = null!, DeadLetters = null!, Outbox = null!,
+            Name = "verify", Rules = [], Http = new HttpClient(), Dispatcher = null!, DeadLetters = store, Outbox = store,
         });
         Assert.Equal("extcall:verify", consumer.Name);
     }

@@ -1,4 +1,5 @@
 using System.Net;
+using DotnetCqrs.Consumers;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.ExtCalling;
 
@@ -52,11 +53,11 @@ public class ExtCallOutboxTests
             [new FollowUp("task", $"a-{ev.AggregateId}", "CreateTask", "{}"), new FollowUp("task", $"b-{ev.AggregateId}", "CreateTask", "{}")]),
     };
 
-    private static (ExtCallerConsumer Consumer, FakeHandler Handler) Build(SqliteEventStore store, IFollowUpDispatcher dispatcher,
+    private static async Task<(ExtCallerConsumer Consumer, FakeHandler Handler)> BuildAsync(SqliteEventStore store, IFollowUpDispatcher dispatcher,
         TimeProvider? time = null, RetryPolicy? retry = null, Func<HttpRequestMessage, HttpResponseMessage>? respond = null)
     {
         var handler = new FakeHandler(respond ?? (_ => new HttpResponseMessage(HttpStatusCode.OK)));
-        var consumer = new ExtCallerConsumer(new ExtCallerConfig
+        var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [TwoTasksRule()], Http = new HttpClient(handler), Dispatcher = dispatcher,
             DeadLetters = store, Outbox = store, Time = time ?? TimeProvider.System, Retry = retry ?? new RetryPolicy(),
@@ -72,7 +73,7 @@ public class ExtCallOutboxTests
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var dispatcher = new FakeDispatcher((_, _) => null) { Expected = 2 };
-        var (consumer, handler) = Build(store, dispatcher);
+        var (consumer, handler) = await BuildAsync(store, dispatcher);
         var placed = await PlacedAsync(store);
 
         await consumer.ApplyAsync(placed, CancellationToken.None);
@@ -92,7 +93,7 @@ public class ExtCallOutboxTests
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         // a-o1 conflicts twice, then applies (its third dispatch, the last of the three at once).
         var dispatcher = new FakeDispatcher((f, attempt) => f.Id == "a-o1" && attempt <= 2 ? Conflict(f.Id) : null) { Expected = 2 };
-        var (consumer, handler) = Build(store, dispatcher);
+        var (consumer, handler) = await BuildAsync(store, dispatcher);
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -109,7 +110,7 @@ public class ExtCallOutboxTests
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var dispatcher = new FakeDispatcher((f, attempt) => f.Id == "a-o1" && attempt == 1 ? new GatewayDispatchException(409, "conflict") : null) { Expected = 2 };
-        var (consumer, _) = Build(store, dispatcher);
+        var (consumer, _) = await BuildAsync(store, dispatcher);
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -125,7 +126,7 @@ public class ExtCallOutboxTests
         var clock = new ExtCallerTests.ManualClock(new DateTimeOffset(2026, 10, 14, 9, 0, 0, TimeSpan.Zero));
         // b-o1 conflicts on its first three dispatches (all at once), then applies.
         var dispatcher = new FakeDispatcher((f, attempt) => f.Id == "b-o1" && attempt <= 3 ? Conflict(f.Id) : null) { Expected = 2 };
-        var (consumer, handler) = Build(store, dispatcher, clock, new RetryPolicy(MaxAttempts: 3, Backoff: TimeSpan.FromMinutes(5)));
+        var (consumer, handler) = await BuildAsync(store, dispatcher, clock, new RetryPolicy(MaxAttempts: 3, Backoff: TimeSpan.FromMinutes(5)));
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -159,7 +160,7 @@ public class ExtCallOutboxTests
             stop.Cancel();
             return new OperationCanceledException(stop.Token);
         }) { Expected = 2 };
-        var (consumer, handler) = Build(store, dispatcher);
+        var (consumer, handler) = await BuildAsync(store, dispatcher);
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => consumer.Worker.ProcessDueAsync(stop.Token));
@@ -176,7 +177,7 @@ public class ExtCallOutboxTests
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");
         var dispatcher = new FakeDispatcher((f, _) => f.Id == "a-o1" ? Conflict(f.Id) : null);
-        var (consumer, _) = Build(store, dispatcher); // one attempt
+        var (consumer, _) = await BuildAsync(store, dispatcher); // one attempt
 
         await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
         await consumer.Worker.ProcessDueAsync();
@@ -195,14 +196,14 @@ public class ExtCallOutboxTests
         {
             await using (var store = await SqliteEventStore.OpenAsync(path))
             {
-                var (consumer, handler) = Build(store, new FakeDispatcher((_, _) => null));
+                var (consumer, handler) = await BuildAsync(store, new FakeDispatcher((_, _) => null));
                 await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
                 Assert.Equal(0, handler.CallCount);
             }
             await using (var reopened = await SqliteEventStore.OpenAsync(path))
             {
                 var dispatcher = new FakeDispatcher((_, _) => null) { Expected = 2 };
-                var (consumer, handler) = Build(reopened, dispatcher);
+                var (consumer, handler) = await BuildAsync(reopened, dispatcher);
                 await consumer.Worker.ProcessDueAsync();
                 Assert.Equal(1, handler.CallCount);
                 Assert.Equal(["a-o1", "b-o1"], dispatcher.Applied);
@@ -222,7 +223,7 @@ public class ExtCallOutboxTests
         var dispatcher = new FakeDispatcher((_, _) => null) { Expected = 2 };
         var calls = 0;
         // The first call fails; the retry, 200 ms later, succeeds.
-        var (consumer, _) = Build(store, dispatcher, retry: new RetryPolicy(MaxAttempts: 2, Backoff: TimeSpan.FromMilliseconds(200)),
+        var (consumer, _) = await BuildAsync(store, dispatcher, retry: new RetryPolicy(MaxAttempts: 2, Backoff: TimeSpan.FromMilliseconds(200)),
             respond: _ => new HttpResponseMessage(++calls == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK));
         using var stop = new CancellationTokenSource();
         var running = consumer.Worker.RunAsync(stop.Token);

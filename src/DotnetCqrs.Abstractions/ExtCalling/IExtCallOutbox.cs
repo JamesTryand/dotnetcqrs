@@ -36,4 +36,10 @@ public interface IExtCallOutbox
 
     /// <summary>Removes an entry: done, or dead-lettered.</summary>
     Task RemoveAsync(long id, CancellationToken ct = default);
+
+    /// <summary>The position each of the consumer's rules starts after, by event type: those recorded so far.</summary>
+    Task<IReadOnlyDictionary<string, long>> StartsAsync(string consumer, CancellationToken ct = default);
+
+    /// <summary>Records where rules start, by event type. One already recorded stays as it is.</summary>
+    Task RecordStartsAsync(string consumer, IReadOnlyDictionary<string, long> starts, CancellationToken ct = default);
 }

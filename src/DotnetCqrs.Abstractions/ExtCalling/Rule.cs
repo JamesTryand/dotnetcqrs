@@ -28,6 +28,11 @@ public sealed class Rule
     /// thrown exception is treated as a permanent failure for this event (dead-lettered),
     /// same as a <see cref="BuildRequest"/> or outbound-call failure.</summary>
     public required Func<Event, HttpResponseMessage, Task<IReadOnlyList<FollowUp>>> HandleResponse { get; init; }
+
+    /// <summary>Calls out for every past event too. Without it a rule calls only for events after its start (see
+    /// <see cref="ExtCallerConsumer.RegisterAsync"/>). Refused on a caller that has already run, whose position never goes
+    /// back: give such a rule a caller of its own, with a new <see cref="ExtCallerConfig.Name"/>.</summary>
+    public bool Backfill { get; init; }
 }
 
 /// <summary>Bounds how many times <see cref="ExtCallerConsumer"/> calls out for one
