@@ -271,8 +271,9 @@ public sealed class ReadModel
     public required string Key { get; init; }
 
     /// <summary>Schema 3.14.0 <c>rowKeyField</c> (sanitised): the field of each seed and removal
-    /// event that names its row, in place of the event's stream id. Null: a row is a stream.</summary>
-    public string? RowKeyField { get; init; }
+    /// event that names its row, in place of the event's stream id. Several (schema 6.7.0) name it together, and
+    /// <see cref="Key"/> holds their values joined. Null: a row is a stream.</summary>
+    public IReadOnlyList<string>? RowKeyField { get; init; }
 
     /// <summary>Schema 3.16.0 <c>rowsPerListItem</c>: a row per group of each stream's list items,
     /// keyed <c>&lt;stream&gt;|&lt;group&gt;</c>, in place of a row per stream. Null: a row is a stream.</summary>

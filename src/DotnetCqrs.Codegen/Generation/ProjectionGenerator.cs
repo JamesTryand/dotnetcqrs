@@ -242,7 +242,22 @@ internal static class ProjectionGenerator
 
         if (hasRollups)
             EmitRollupHelpers(b, readModel.Collection, keyColumn, contributions, rollupColumns, groupByColumns);
-        if (readModel.RowKeyField is { } rowKeyField)
+        if (readModel.RowKeyField is { Count: > 1 } several)
+        {
+            var names = string.Join(", ", several.Select(f => $"\"{f}\""));
+            b.AppendLine();
+            b.AppendLine($"    /// <summary>The row an event names (schema 6.7.0 rowKeyField {string.Join(" and ", several)}), in place of its stream: their");
+            b.AppendLine("    /// values joined, so that two different sets of values never make one key.</summary>");
+            b.AppendLine("    private static string RowKey(Event ev)");
+            b.AppendLine("    {");
+            b.AppendLine("        var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(ev.Data) ?? [];");
+            b.AppendLine($"        return global::DotnetCqrs.Edges.Edges.JoinTarget(new[] {{ {names} }}.Select(name =>");
+            b.AppendLine("            data.TryGetValue(name, out var part) && part.ValueKind == JsonValueKind.String && part.GetString() is { Length: > 0 } text");
+            b.AppendLine("                ? text");
+            b.AppendLine("                : throw new InvalidOperationException($\"event {ev.Type} at {ev.Position} carries no {name} to key its row\")));");
+            b.AppendLine("    }");
+        }
+        else if (readModel.RowKeyField is [var rowKeyField])
         {
             // The mapper requires every seed and removal event to carry the field as text.
             b.AppendLine();

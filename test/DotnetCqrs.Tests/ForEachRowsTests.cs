@@ -66,6 +66,31 @@ public class ForEachRowsTests
         Assert.Equal("""{"membershipId":"m1","reason":"no room"}""", (await store.LoadStreamAsync("membership", "m1"))[1].Data);
     }
 
+    /// <summary>Several fields name the row together (schema 6.7.0): two rows that share one of them are two rows, and an
+    /// event without one of them is an error, not a row keyed by nothing.</summary>
+    [Fact]
+    public void A_row_named_by_several_fields()
+    {
+        var rows = new ForEachRows
+        {
+            Key = "heldId", RowKeyFields = ["hall", "seat"], Events = ["SeatHeld", "SeatFreed"], Removes = ["SeatFreed"], Fields = ["show"],
+            Match = [("show", "show")], Aggregate = "seat", IdField = "heldId", Command = "FreeSeat",
+        };
+        static Event On(string type, string data) => new(1, "e", "ledger", "l1", 1, type, data, "{}", "2026-10-01T00:00:00Z");
+        var cancelled = On("ShowCancelled", """{"show":7}""");
+
+        var sent = rows.Reactions(cancelled,
+        [
+            On("SeatHeld", """{"hall":"north","seat":"a1","show":7}"""),
+            On("SeatHeld", """{"hall":"south","seat":"a1","show":7}"""),
+            On("SeatHeld", """{"hall":"south:a","seat":"1","show":7}"""),
+            On("SeatFreed", """{"hall":"north","seat":"a1"}"""),
+        ]);
+
+        Assert.Equal(["south%3Aa:1", "south:a1"], sent.Select(r => r.Id));
+        Assert.Throws<InvalidOperationException>(() => rows.Reactions(cancelled, [On("SeatHeld", """{"hall":"north","show":7}""")]));
+    }
+
     /// <summary>A store that gives no query of its own reads the same events through the log.</summary>
     [Fact]
     public async Task EventsBefore_gives_the_types_asked_for_before_the_position_in_order()

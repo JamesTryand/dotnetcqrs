@@ -1,0 +1,399 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.7.0",
+  "id": "several-key-fields-example",
+  "name": "Several Key Fields Example",
+  "description": "A row named by several fields (6.7.0): each library member is a stream and keeps a list of books to read. Two members can list the same book, so a row is named by the member and the book together. What one member does never changes another's list.",
+  "swimlanes": [
+    {
+      "id": "library",
+      "name": "Library",
+      "kind": "team"
+    }
+  ],
+  "events": {
+    "book-listed": {
+      "name": "Book Listed",
+      "swimlaneId": "library",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string"
+        }
+      ]
+    },
+    "note-changed": {
+      "name": "Note Changed",
+      "swimlaneId": "library",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string"
+        }
+      ]
+    },
+    "book-taken-off": {
+      "name": "Book Taken Off",
+      "swimlaneId": "library",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "list-book": {
+      "name": "List Book",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string"
+        }
+      ]
+    },
+    "change-note": {
+      "name": "Change Note",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string"
+        }
+      ]
+    },
+    "take-off-book": {
+      "name": "Take Off Book",
+      "aggregate": "member",
+      "fields": [
+        {
+          "name": "memberId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "readModels": {
+    "listed-books": {
+      "name": "Listed Books",
+      "question": "Which books does each member mean to read?",
+      "builtFromEventIds": [
+        "book-listed",
+        "note-changed",
+        "book-taken-off"
+      ],
+      "removedByEventIds": [
+        "book-taken-off"
+      ],
+      "rowKeyField": [
+        "memberId",
+        "bookId"
+      ],
+      "fields": [
+        {
+          "name": "listedId",
+          "type": "string",
+          "idAttribute": true,
+          "description": "the member and the book, joined"
+        },
+        {
+          "name": "memberId",
+          "type": "string"
+        },
+        {
+          "name": "bookId",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "screens": {
+    "list-screen": {
+      "name": "My list"
+    }
+  },
+  "slices": [
+    {
+      "id": "list-book-slice",
+      "name": "List Book",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "list-screen",
+      "commandId": "list-book",
+      "eventIds": [
+        "book-listed"
+      ],
+      "scenarios": []
+    },
+    {
+      "id": "change-note-slice",
+      "name": "Change Note",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "list-screen",
+      "commandId": "change-note",
+      "eventIds": [
+        "note-changed"
+      ],
+      "scenarios": []
+    },
+    {
+      "id": "take-off-book-slice",
+      "name": "Take Off Book",
+      "pattern": "stateChange",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "list-screen",
+      "commandId": "take-off-book",
+      "eventIds": [
+        "book-taken-off"
+      ],
+      "scenarios": []
+    },
+    {
+      "id": "see-lists-slice",
+      "name": "See Lists",
+      "pattern": "stateView",
+      "swimlaneId": "library",
+      "status": "created",
+      "screenId": "list-screen",
+      "readModelId": "listed-books",
+      "scenarios": [
+        {
+          "id": "same-book-two-members",
+          "name": "two members list the same book",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "ann",
+                "bookId": "dune",
+                "note": "a gift"
+              }
+            },
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "bob",
+                "bookId": "dune",
+                "note": "from work"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "listed-books"
+          },
+          "then": {
+            "result": {
+              "books": [
+                {
+                  "listedId": "ann:dune",
+                  "memberId": "ann",
+                  "bookId": "dune",
+                  "note": "a gift"
+                },
+                {
+                  "listedId": "bob:dune",
+                  "memberId": "bob",
+                  "bookId": "dune",
+                  "note": "from work"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "one-changes-their-note",
+          "name": "one of them changes their note",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "ann",
+                "bookId": "dune",
+                "note": "a gift"
+              }
+            },
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "bob",
+                "bookId": "dune",
+                "note": "from work"
+              }
+            },
+            {
+              "eventId": "note-changed",
+              "data": {
+                "memberId": "bob",
+                "bookId": "dune",
+                "note": "finished"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "listed-books"
+          },
+          "then": {
+            "result": {
+              "books": [
+                {
+                  "listedId": "ann:dune",
+                  "note": "a gift"
+                },
+                {
+                  "listedId": "bob:dune",
+                  "note": "finished"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "one-takes-it-off",
+          "name": "one takes it off and the other keeps it",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "ann",
+                "bookId": "dune",
+                "note": "a gift"
+              }
+            },
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "bob",
+                "bookId": "dune",
+                "note": "from work"
+              }
+            },
+            {
+              "eventId": "book-taken-off",
+              "data": {
+                "memberId": "bob",
+                "bookId": "dune"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "listed-books"
+          },
+          "then": {
+            "result": {
+              "books": [
+                {
+                  "listedId": "ann:dune",
+                  "memberId": "ann",
+                  "bookId": "dune",
+                  "note": "a gift"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "names-that-would-join-alike",
+          "name": "ids that would join alike are two rows",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "ann:x",
+                "bookId": "dune",
+                "note": "one"
+              }
+            },
+            {
+              "eventId": "book-listed",
+              "data": {
+                "memberId": "ann",
+                "bookId": "x:dune",
+                "note": "two"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "listed-books"
+          },
+          "then": {
+            "result": {
+              "books": [
+                {
+                  "listedId": "ann%3Ax:dune",
+                  "note": "one"
+                },
+                {
+                  "listedId": "ann:x%3Adune",
+                  "note": "two"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

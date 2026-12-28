@@ -1359,7 +1359,7 @@ public sealed partial class DocumentMapper
             var readModel = new Domain.ReadModel
             {
                 Collection = Names.SanitizeName(CollectionName(rm.Name, id)), Key = key, RequiredRole = rm.RequiredRole,
-                RowKeyField = rm.RowKeyField is { } rowKeyField ? Names.SanitizeName(rowKeyField) : null,
+                RowKeyField = rm.RowKeyField?.Select(Names.SanitizeName).ToList(),
                 RowsPerListItem = rm.RowsPerListItem is { } perItem
                     ? new Domain.ReadModelRowsPerListItem(Names.SanitizeName(perItem.ListField), Names.SanitizeName(perItem.GroupBy))
                     : null,
@@ -1573,20 +1573,45 @@ public sealed partial class DocumentMapper
     private void CheckRowKeyField(string id, ReadModelDef rm, IEnumerable<string> eventIds, Domain.ReadModel readModel)
     {
         var owner = $"read model \"{id}\"";
-        foreach (var eventId in eventIds.OrderBy(e => e, StringComparer.Ordinal))
+        var ids = eventIds.OrderBy(e => e, StringComparer.Ordinal).ToList();
+        foreach (var (name, eventId) in rm.RowKeyField!.SelectMany(name => ids.Select(eventId => (name, eventId))))
         {
             if (!TryGetEvent(eventId, out var ev)) continue;
-            var field = ev.Fields?.FirstOrDefault(f => Names.SanitizeName(f.Name) == readModel.RowKeyField);
+            var field = ev.Fields?.FirstOrDefault(f => Names.SanitizeName(f.Name) == Names.SanitizeName(name));
             if (field is null)
-                _report.Error($"{owner}: rowKeyField \"{rm.RowKeyField}\" is not carried by event \"{eventId}\", so it would name no row");
+                _report.Error($"{owner}: rowKeyField \"{name}\" is not carried by event \"{eventId}\", so it would name no row");
             else if (field.Optional == true)
-                _report.Error($"{owner}: rowKeyField \"{rm.RowKeyField}\" is optional on event \"{eventId}\"; it must always name a row");
+                _report.Error($"{owner}: rowKeyField \"{name}\" is optional on event \"{eventId}\"; it must always name a row");
             else if (field.Pii == true || FieldTypeFolding.Fold(field) != "text")
-                _report.Error($"{owner}: rowKeyField \"{rm.RowKeyField}\" on event \"{eventId}\" must be plain text, as a row key is");
+                _report.Error($"{owner}: rowKeyField \"{name}\" on event \"{eventId}\" must be plain text, as a row key is");
         }
+        if (rm.RowKeyField!.Count > 1) CheckJoinedRowKey(owner, rm, ids);
         if (Generation.GenerationSupport.IndexedMatchFilters(readModel).Any() || Generation.GenerationSupport.HashedMatchFilters(readModel).Any())
             _report.Error($"{owner} declares rowKeyField and a search-indexed pii match filter -- the search and hashed indexes key " +
                 "their entries by stream, so this is refused rather than left to disagree");
+    }
+
+    /// <summary>Schema 6.7.0: the joined key of several fields is made by the read model, so it needs a field of its own to
+    /// hold it, and nothing that finds a row by one field of an event can find it.</summary>
+    private void CheckJoinedRowKey(string owner, ReadModelDef rm, IReadOnlyList<string> eventIds)
+    {
+        var fields = rm.Fields ?? [];
+        if (fields.FirstOrDefault(f => f.IdAttribute == true) is not { } key)
+        {
+            _report.Error($"{owner}: rowKeyField lists several fields, so mark the field that holds them joined with idAttribute: true");
+            return;
+        }
+        if (FieldTypeFolding.Fold(key) != "text" || key.Pii == true)
+            _report.Error($"{owner}: \"{key.Name}\" holds the joined row key, so it must be a single string");
+        if (rm.RowKeyField!.Contains(key.Name))
+            _report.Error($"{owner}: \"{key.Name}\" can't be both the joined row key and one of the fields joined");
+        else
+            foreach (var eventId in eventIds)
+                if (TryGetEvent(eventId, out var ev) && ev.Fields?.Any(f => f.Name == key.Name) == true)
+                    _report.Error($"{owner}: \"{key.Name}\" holds the joined row key, but event \"{eventId}\" carries a field of that name, which would be lost");
+        foreach (var field in fields)
+            if (field.Derivation is Model.CountDerivation or Model.SumDerivation or Model.GroupByDerivation)
+                _report.Error($"{owner}: field \"{field.Name}\" is a {field.Derivation.Kind}, which finds its row by one field of an event: not with a rowKeyField of several");
     }
 
     /// <summary>Schema 3.16.0 <c>rowsPerListItem</c>: each row is a group of a stream's list items, so

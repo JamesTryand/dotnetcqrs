@@ -65,7 +65,8 @@ public sealed record ReadModelDef(
     [property: JsonConverter(typeof(RoleOrRolesConverter))] IReadOnlyList<string>? RequiredRole,
     ReadModelSelfAccessDef? SelfAccess = null,
     IReadOnlyList<string>? RemovedByEventIds = null,
-    string? RowKeyField = null,
+    // Schema 6.7.0: one field, or several that name the row together.
+    [property: JsonConverter(typeof(FieldOrFieldsConverter))] IReadOnlyList<string>? RowKeyField = null,
     ReadModelRowsPerListItemDef? RowsPerListItem = null,
     string? Projection = null,
     bool? Public = null);
@@ -136,3 +137,16 @@ public sealed record EffectGaveUpDef(string CommandId, IReadOnlyList<string> Res
 public sealed record Chapter(string Name, string? Description);
 
 public sealed record ActorLane(string Name, string? Description);
+
+/// <summary>A field name, or an array of them (<c>readModel.rowKeyField</c> since schema 6.7.0).</summary>
+public sealed class FieldOrFieldsConverter : JsonConverter<IReadOnlyList<string>>
+{
+    public override IReadOnlyList<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String ? [reader.GetString()!] : JsonSerializer.Deserialize<List<string>>(ref reader, options);
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options)
+    {
+        if (value.Count == 1) writer.WriteStringValue(value[0]);
+        else JsonSerializer.Serialize(writer, value.ToList(), options);
+    }
+}

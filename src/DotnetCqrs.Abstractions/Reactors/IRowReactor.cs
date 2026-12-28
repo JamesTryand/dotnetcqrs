@@ -34,6 +34,10 @@ public sealed class ForEachRows
     /// <summary>The event field that names the row; null for the event's own stream.</summary>
     public string? RowKeyField { get; init; }
 
+    /// <summary>The event fields that name the row together, in place of <see cref="RowKeyField"/> (schema 6.7.0): the row's
+    /// key is their values joined. Empty: not used.</summary>
+    public IReadOnlyList<string> RowKeyFields { get; init; } = [];
+
     /// <summary>Every event type the rows are made of. Each copies its fields onto its row, unless it is one of
     /// <see cref="Removes"/>, which removes it.</summary>
     public required IReadOnlyList<string> Events { get; init; }
@@ -89,9 +93,8 @@ public sealed class ForEachRows
         {
             if (!Events.Contains(ev.Type)) continue;
             var data = FieldsOf(ev);
-            var key = RowKeyField is null ? ev.AggregateId : Text(Value(data, RowKeyField));
-            if (key.Length == 0)
-                throw new InvalidOperationException($"event {ev.Type} at {ev.Position} carries no {RowKeyField} to key its row");
+            var key = RowKeyFields.Count > 0 ? global::DotnetCqrs.Edges.Edges.JoinTarget(RowKeyFields.Select(f => Part(ev, data, f)))
+                : RowKeyField is null ? ev.AggregateId : Part(ev, data, RowKeyField);
             if (Removes.Contains(ev.Type))
             {
                 rows.Remove(key);
@@ -106,6 +109,11 @@ public sealed class ForEachRows
         }
         return rows;
     }
+
+    private static string Part(Event ev, Dictionary<string, JsonElement> data, string field) =>
+        Text(Value(data, field)) is { Length: > 0 } part
+            ? part
+            : throw new InvalidOperationException($"event {ev.Type} at {ev.Position} carries no {field} to key its row");
 
     private static Dictionary<string, JsonElement> FieldsOf(Event ev) =>
         string.IsNullOrWhiteSpace(ev.Data) ? [] : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(ev.Data) ?? [];

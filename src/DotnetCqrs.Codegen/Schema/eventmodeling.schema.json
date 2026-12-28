@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.6.0"
+      "default": "6.7.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -690,9 +690,11 @@
           "additionalProperties": false
         },
         "rowKeyField": {
-          "description": "3.14.0: the field of each event this read model is built from (and removed by) that names the row it updates, in place of the event's stream. For one stream that holds many rows' events, such as a ledger recording a payment per person. Every one of those events must carry it.",
-          "type": "string",
-          "minLength": 1
+          "description": "3.14.0: the field of each event this read model is built from (and removed by) that names the row it updates, in place of the event's stream. For one stream that holds many rows' events, such as a ledger recording a payment per person. Every one of those events must carry it. 6.7.0: or several fields that name the row together, such as a member and a book, so that one member's events never reach another's row. The row's idAttribute field then holds their values joined: each a string as it is or a number written plainly, with % written %25 and : written %3A, joined by : in the order listed. No event carries that field; the read model marks one, and it is none of those listed.",
+          "anyOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 2, "uniqueItems": true }
+          ]
         },
         "fields": {
           "type": "array",

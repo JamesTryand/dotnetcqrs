@@ -68,7 +68,8 @@ internal static class ReactorGenerator
         b.AppendLine("    private static readonly ForEachRows Rows = new()");
         b.AppendLine("    {");
         b.AppendLine($"        Key = {Text(rows.Key)},");
-        if (rows.RowKeyField is { } rowKeyField) b.AppendLine($"        RowKeyField = {Text(rowKeyField)},");
+        if (rows.RowKeyField is [var rowKeyField]) b.AppendLine($"        RowKeyField = {Text(rowKeyField)},");
+        else if (rows.RowKeyField is { } several) b.AppendLine($"        RowKeyFields = {List(several)},");
         b.AppendLine($"        Events = {List(rows.SeedOn)},");
         if (rows.RemovedOn.Count > 0) b.AppendLine($"        Removes = {List(rows.RemovedOn)},");
         if (sets.Count > 0)
