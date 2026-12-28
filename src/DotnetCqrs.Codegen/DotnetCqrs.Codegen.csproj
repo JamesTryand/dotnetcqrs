@@ -31,8 +31,8 @@
     <ProjectReference Include="..\DotnetCqrs.Crypto\DotnetCqrs.Crypto.csproj" />
   </ItemGroup>
 
-  <!-- Pinned copy of eventmodelschema's eventmodeling.schema.json (6.6.0's working copy, commit
-       28071f4, copied 2026-12-27 before its release; the comment named no version between; v4.2.0, tag v4.2.0, commit
+  <!-- Pinned copy of eventmodelschema's eventmodeling.schema.json (v6.6.0, tag v6.6.0, commit
+       28071f4, copied 2026-12-27; the comment named no version between; v4.2.0, tag v4.2.0, commit
        e53fa6a, copied 2026-11-18: `public` on an event or command, read and generating nothing;
        before that v4.1.0, f475947, when.role. This comment said v4.0.0 until 2026-11-17, when the
        file was already 4.1.0): vendored rather than

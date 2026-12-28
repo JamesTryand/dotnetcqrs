@@ -95,8 +95,8 @@ year. It can be split into periods, each a stream of its own:
 - **The state is only ever a shortcut.** It names the version of the fold that
   made it (`Decider.StateVersion`; the generated one is a hash of the fold), and
   under any other version the old stream is replayed instead: the same answer,
-  slower. Sequence 0 is written once, so that stays so for streams already
-  brought forward. Changing a refusal does not change the version.
+  slower. Sequence 0 is written once, so that lasts until the stream is closed
+  itself, which writes a fresh state for the next. Changing a refusal does not change the version.
 
 Nothing else sees a sequence 0: consumers have had every event it stands for.
 `LoadStreamAsync` returns it first (`Continuation.IsCarriedState`), for code of
