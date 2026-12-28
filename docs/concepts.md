@@ -251,6 +251,10 @@ POSTs it to a configured command gateway — another `dotnetcqrs` instance, or a
 Either way the target decider still gets to accept or reject it; `extcaller`
 never appends a raw event.
 
+A new caller, made with `ExtCallerConsumer.RegisterAsync`, starts at the end of
+the log and so calls for nothing already in it, unless a rule says `Backfill`
+(see [interop](interop.md)).
+
 ## Personal data: crypto-shredding instead of `DELETE`
 
 "The log is never updated or deleted" runs straight into a legal

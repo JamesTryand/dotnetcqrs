@@ -155,6 +155,19 @@ public class ExtCallerStartsTests
     }
 
     [Fact]
+    public async Task Backfill_added_to_a_rule_that_already_has_a_start_is_refused_not_ignored()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        await HappenedAsync(store, "old");
+        await StartAsync(store, null, Calls("OrderPlaced")); // starts after "old", and never ran
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            StartAsync(store, null, Calls("OrderPlaced", backfill: true)));
+
+        Assert.Contains("already starts after position 1", refused.Message);
+    }
+
+    [Fact]
     public async Task A_log_that_cannot_say_where_it_ends_is_refused_rather_than_read_from_the_start()
     {
         await using var store = await SqliteEventStore.OpenAsync(":memory:");

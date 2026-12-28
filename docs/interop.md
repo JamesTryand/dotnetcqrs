@@ -20,9 +20,14 @@ is dispatched again at once up to three times, then retried like a failed call, 
 **From 0.62.0, a new caller starts from now.** Make it with `await ExtCallerConsumer.RegisterAsync(engine, config)`,
 before the host takes commands: it records where each rule starts, and registers the caller on the engine. A caller that
 has never run starts at the end of the log, so adding one to a system with history repeats no old call; one that has
-run, on any release, makes every call it still owes. `Backfill = true` on a rule calls for the past too, and is refused
-on a caller that has already run: give that rule a caller (`Name`) of its own. Before 0.62.0 a new caller called for
-every matching event in the log.
+run, on any release, makes every call it still owes. Whether it has run is read from its saved position in the engine's own
+store, so stop the old process first, and move a position kept anywhere else before upgrading. `Backfill = true` on a rule
+calls for the past too, and is refused where the caller has already run or the rule already has a start: give that rule a
+caller (`Name`) of its own. A rule taken away and added again keeps its first start, and what happened in between is not
+called for. Before 0.62.0 a new caller called for every matching event in the log.
+
+A crash at the wrong moment can make a call twice, so send the outside service a key it can recognise a repeat by, such as
+the event's id.
 
 ## What already matches, for free
 

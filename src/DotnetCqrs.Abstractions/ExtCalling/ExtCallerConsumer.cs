@@ -87,9 +87,10 @@ public sealed class ExtCallerConsumer : IConsumer
     /// <summary>Makes a caller, records where each of its rules starts, and registers it on <paramref name="engine"/>,
     /// checkpointed in the engine's own store. Await it before the host takes commands: an event committed once this has
     /// returned is called for, one already in the log is not (see "Where a rule starts" above). On the writer only, as it
-    /// writes to the outbox.</summary>
-    /// <exception cref="InvalidOperationException">The log cannot say where it ends, or a rule that says
-    /// <see cref="Rule.Backfill"/> is new to a caller that has already run.</exception>
+    /// writes to the outbox, and with no other instance of this caller still running: that one would pass over the events of
+    /// a rule it does not have. Whether the caller has run is read from the engine's own store.</summary>
+    /// <exception cref="InvalidOperationException">The log cannot say where it ends, or a rule says
+    /// <see cref="Rule.Backfill"/> that already has a later start, or is new to a caller that has already run.</exception>
     public static async Task<ExtCallerConsumer> RegisterAsync(ConsumerEngine engine, ExtCallerConfig config, CancellationToken ct = default)
     {
         var consumer = new ExtCallerConsumer(config);
@@ -129,6 +130,10 @@ public sealed class ExtCallerConsumer : IConsumer
     private async Task<IReadOnlyDictionary<string, long>> RecordStartsAsync(ConsumerEngine engine, CancellationToken ct)
     {
         var known = await _config.Outbox.StartsAsync(Name, ct);
+        foreach (var rule in _rules.Values)
+            if (rule.Backfill && known.TryGetValue(rule.EventType, out var start) && start > 0)
+                throw new InvalidOperationException(
+                    $"extcaller {_config.Name}: the rule for '{rule.EventType}' says Backfill, but it already starts after position {start}, and a start never moves: give the rule a caller (Name) of its own");
         var unseen = _rules.Values.Where(rule => !known.ContainsKey(rule.EventType)).ToList();
         if (unseen.Count == 0) return known;
 
