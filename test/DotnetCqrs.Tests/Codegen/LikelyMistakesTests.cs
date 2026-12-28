@@ -48,7 +48,7 @@ public class LikelyMistakesTests
         awards.AsObject().Remove("rowKeyField");
         var warning = Assert.Single(Warnings(node.ToJsonString(), "takes it over"));
         Assert.Contains("grant-awarded", warning);
-        Assert.Contains("\"rowKeyField\": \"awardId\"", warning);
+        Assert.Contains("\"rowKeyField\": [\"grantRoundId\",\"awardId\"]", warning);
     }
 
     [Fact]

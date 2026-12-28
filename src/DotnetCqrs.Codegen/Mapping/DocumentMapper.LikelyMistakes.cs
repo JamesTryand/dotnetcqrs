@@ -29,7 +29,9 @@ public sealed partial class DocumentMapper
             if (wrong.Count > 0)
                 _report.Warn($"read model \"{id}\" has a row per \"{key}\", but {string.Join(", ", wrong)} carries \"{key}\" as a field and is " +
                     $"recorded under \"{own}\": its row is kept under \"{own}\", and the next such event there takes it over. If each " +
-                    $"\"{key}\" is to have its own row, name it: \"rowKeyField\": \"{key}\"");
+                    $"\"{key}\" is to have its own row, name it by both: \"rowKeyField\": [\"{own}\",\"{key}\"], and mark a new field of the " +
+                    $"read model's own with idAttribute to hold the key. Name it by \"{key}\" alone only if no two streams can carry the " +
+                    "same one: otherwise one takes over the other's row");
         }
     }
 
