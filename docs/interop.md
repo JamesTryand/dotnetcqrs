@@ -125,7 +125,7 @@ server. The `samples/Interop/into-dotnetcqrs` driver mints one with the same key
 the `pocketcqrs`-side caller and the dotnetcqrs host trust.
 
 - `CqrsGatewayEndpoints.DefaultResolveActor` derives `actor` from the token
-  (`oid` / `azp` / `NameIdentifier` / ...). The sample maps the JWT `sub` to
+  (`oid`, then the subject, then the application). The sample maps the JWT `sub` to
   `NameIdentifier`, so events land with `actor` = the token subject.
 - dotnetcqrs has **no `ExternalCallerCollection` allow-list**. `MapCqrsGateway` threads
   `Causation-Id` / `Correlation-Id` into metadata for *any* authenticated caller. If a

@@ -941,7 +941,11 @@ to wire. When the document declares any command permission, `generate --host`
 writes `Program.cs` to pass `Generated.CommandAuthorization.AuthorizeAsync` to
 `MapCqrsGateway(authorize: ...)`, reading the caller's role from the claim
 named by `Cqrs:RoleClaim` (default `role`) and their own subject id from
-`Cqrs:SubjectClaim` (default the name-identifier claim). A command that
+`Cqrs:SubjectClaim` (default the name-identifier claim). That id is the event's
+`actor` too, so an owner is the same person to a read model's rows and to an
+aggregate that knows its owner (`requiredOwnership.stateField`). It is in your
+events for good: settle the claim before real people sign in, and pick one that
+names the person, never the application (`azp`). A command that
 declares nothing is allowed to any service account, and a document that
 declares nothing generates no authorization hook at all. The policy is found whatever
 the case of the request's aggregate and command. The `dataSubject` aggregate

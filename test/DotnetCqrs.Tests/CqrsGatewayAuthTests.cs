@@ -87,12 +87,14 @@ public class CqrsGatewayAuthTests : IAsyncDisposable
         await _store.DisposeAsync();
     }
 
-    private static string MintToken(string oidClaimValue)
+    private static string MintToken(string oidClaimValue) => MintToken(new Claim("oid", oidClaimValue));
+
+    private static string MintToken(params Claim[] claims)
     {
         var token = new JwtSecurityTokenHandler().CreateJwtSecurityToken(
             issuer: TestIssuer,
             audience: TestAudience,
-            subject: new ClaimsIdentity([new Claim("oid", oidClaimValue)]),
+            subject: new ClaimsIdentity(claims),
             expires: DateTime.UtcNow.AddMinutes(5),
             signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
@@ -119,6 +121,40 @@ public class CqrsGatewayAuthTests : IAsyncDisposable
 
         var response = await _client.PostAsync("/api/cqrs/task/t1/CreateTask", content: null);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    /// <summary>
+    /// Most sign-in servers put the application in a person's token too ("azp"), beside who the person is ("sub").
+    /// The actor is what an aggregate compares its owner with (requiredOwnership.stateField), so taking the
+    /// application would make everyone who uses one app one and the same owner.
+    /// </summary>
+    [Fact]
+    public async Task Two_people_of_one_application_are_two_actors()
+    {
+        foreach (var person in new[] { "ann", "bob" })
+        {
+            _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                MintToken(new Claim("sub", person), new Claim("azp", "the-app"), new Claim("appid", "the-app")));
+            var response = await _client.PostAsync($"/api/cqrs/task/{person}/CreateTask", content: null);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var stream = await _store.LoadStreamAsync("task", person);
+            Assert.Equal(person, JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(stream.Single().Metadata)!["actor"].GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("ann", ClaimTypes.NameIdentifier, "ann", "azp", "the-app")] // as inbound claim mapping leaves "sub"
+    [InlineData("ann", "sub", "ann", "azp", "the-app")]
+    [InlineData("ann-object", "oid", "ann-object", "sub", "ann-pairwise")]  // Entra ID: the same person in every application
+    [InlineData("the-app", "azp", "the-app", "name", "The app")]            // an application on its own account
+    [InlineData("the-app", "appid", "the-app", "name", "The app")]
+    public void The_person_comes_before_the_application(string actor, string claim, string value, string other, string otherValue)
+    {
+        // in either order: a token's claims come as the server wrote them
+        Claim[] claims = [new(claim, value), new(other, otherValue)];
+        foreach (var order in new[] { claims, claims.Reverse().ToArray() })
+            Assert.Equal(actor, CqrsGatewayEndpoints.DefaultResolveActor(new ClaimsPrincipal(new ClaimsIdentity(order, "test"))));
+        Assert.Equal("", CqrsGatewayEndpoints.DefaultResolveActor(new ClaimsPrincipal(new ClaimsIdentity(claims))));
     }
 
     [Fact]

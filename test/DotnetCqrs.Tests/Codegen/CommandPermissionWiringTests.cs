@@ -40,12 +40,40 @@ public class CommandPermissionWiringTests
 
         Assert.Contains("var roleClaim = builder.Configuration[\"Cqrs:RoleClaim\"] ?? \"role\";", program);
         Assert.Contains("builder.Configuration[\"Cqrs:SubjectClaim\"] ?? System.Security.Claims.ClaimTypes.NameIdentifier;", program);
-        Assert.Contains("app.MapCqrsGateway(authorize: (user, aggregate, command, aggregateId, payload, ct) =>", program);
+        Assert.Contains("authorize: (user, aggregate, command, aggregateId, payload, ct) =>", program);
         Assert.Contains("Generated.CommandAuthorization.AuthorizeAsync(user, aggregate, command, aggregateId, payload,", program);
         Assert.Contains("readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct)).RequireAuthorization();", program);
         // dataSubject keeps the refusal it had with no hook (no personal data here, so no throwaway switch).
         Assert.Contains("? (false ? Task.FromResult(true) : throw new CommandForbiddenException(", program);
         Assert.DoesNotContain("app.MapCqrsGateway();", program);
+    }
+
+    /// <summary>
+    /// An owner is compared with the caller in two places: a read model's row with the caller's own subject id
+    /// (requiredOwnership.via, selfAccess), and an aggregate's own state with the command's actor (stateField). A
+    /// deployment that names the claim holding a person's id has named it for both.
+    /// </summary>
+    [Fact]
+    public void A_generated_hosts_actor_is_the_callers_own_subject_id()
+    {
+        var program = ProgramFor("state-ownership.json");
+        Assert.Contains("string ResolveActor(System.Security.Claims.ClaimsPrincipal user) => ResolveOwnSubjectId(user) is { Length: > 0 } own ? own : CqrsGatewayEndpoints.DefaultResolveActor(user);", program);
+        Assert.Contains("app.MapCqrsGateway(resolveActor: ResolveActor, authorize: (user, aggregate, command, aggregateId, payload, ct) =>", program);
+
+        // an owner an aggregate decides is enough: nothing else need be declared
+        var node = JsonNode.Parse(File.ReadAllText(TestDataPath("state-ownership.json")))!;
+        foreach (var (_, command) in node["commands"]!.AsObject())
+        {
+            command!.AsObject().Remove("requiredRole");
+            command.AsObject().Remove("fieldGatedRole");
+            command.AsObject().Remove("scope");
+            if (command["requiredOwnership"]?["via"] is not null) command.AsObject().Remove("requiredOwnership");
+        }
+        var doc = DocumentLoader.Parse(node.ToJsonString());
+        var none = new Dictionary<string, string>();
+        var alone = HostProjectGenerator.Generate(doc, DocumentMapper.Map(doc), "Host",
+            Path.Combine(RepoRoot(), "src", "DotnetCqrs", "DotnetCqrs.csproj"), none).Single(f => f.Name == "Program.cs").Source;
+        Assert.Contains("resolveActor: ResolveActor", alone);
     }
 
     [Fact]

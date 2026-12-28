@@ -202,11 +202,17 @@ public static class CqrsGatewayEndpoints
     };
 
     /// <summary>Checks well-known claim types rather than assuming one identity
-    /// provider's shape: <c>oid</c> (Entra ID — the signed-in user's object id),
-    /// <c>azp</c>/<c>appid</c> (Entra ID — the calling application's id, under a
-    /// client-credentials/app-to-app flow), then <see cref="ClaimTypes.NameIdentifier"/>
-    /// and <see cref="ClaimsIdentity.Name"/> as generic fallbacks. Returns "" when
-    /// unauthenticated.
+    /// provider's shape, who the caller is before which application they use:
+    /// <c>oid</c> (Entra ID — the caller's object id, the same in every application),
+    /// then the token's subject (<see cref="ClaimTypes.NameIdentifier"/>, or <c>sub</c>
+    /// where inbound claim mapping is off), then <c>azp</c>/<c>appid</c> (the calling
+    /// application's id, for a token that names nobody), then
+    /// <see cref="ClaimsIdentity.Name"/>. Returns "" when unauthenticated.
+    ///
+    /// <para>The application comes after the subject because a person's token names both
+    /// (<c>azp</c> is OpenID Connect's own claim). An aggregate that knows its owner
+    /// compares it with the actor (<c>requiredOwnership.stateField</c>), so the
+    /// application there would make everyone who uses it the same owner.</para>
     ///
     /// <para>When wiring JWT bearer against Entra ID (or building a custom
     /// <paramref name="resolveActor"/> that expects the token's own claim names), set
@@ -219,9 +225,10 @@ public static class CqrsGatewayEndpoints
     {
         if (user.Identity?.IsAuthenticated != true) return "";
         return user.FindFirstValue("oid")
+            ?? user.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? user.FindFirstValue("sub")
             ?? user.FindFirstValue("azp")
             ?? user.FindFirstValue("appid")
-            ?? user.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? user.Identity.Name
             ?? "";
     }
