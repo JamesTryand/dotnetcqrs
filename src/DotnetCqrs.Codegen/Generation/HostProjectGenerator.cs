@@ -772,7 +772,7 @@ public static class HostProjectGenerator
             b.AppendLine("// Who may send a command, as the document declares it (Generated/CommandAuthorization.cs), is enforced");
             b.AppendLine("// at the gateway below; a command that declares nothing is allowed to any service account. The caller's role");
             b.AppendLine("// and own subject id are claims of its token, named by Cqrs:RoleClaim (default \"role\") and");
-            b.AppendLine("// Cqrs:SubjectClaim (default the name-identifier claim, the account's name). A token whose role may not");
+            b.AppendLine("// Cqrs:SubjectClaim (default oid, then the token's subject; a service account is its name). A token whose role may not");
             b.AppendLine("// send the command is refused (403).");
             b.AppendLine("string ResolveOwnRole(System.Security.Claims.ClaimsPrincipal user) => user.FindFirst(roleClaim)?.Value ?? \"\";");
         }
@@ -781,9 +781,7 @@ public static class HostProjectGenerator
             b.AppendLine("// An event's actor is the caller's own subject id too: an aggregate that knows its owner compares the two, and a");
             b.AppendLine("// read model's row is compared with the subject id, so one person has to be the same one to both. The id is kept");
             b.AppendLine("// in events for good: settle Cqrs:SubjectClaim before real people sign in.");
-            b.AppendLine("var subjectClaim = builder.Configuration[\"Cqrs:SubjectClaim\"] ?? System.Security.Claims.ClaimTypes.NameIdentifier;");
-            b.AppendLine("string ResolveOwnSubjectId(System.Security.Claims.ClaimsPrincipal user) => user.FindFirst(subjectClaim)?.Value ?? \"\";");
-            b.AppendLine("string ResolveActor(System.Security.Claims.ClaimsPrincipal user) => ResolveOwnSubjectId(user) is { Length: > 0 } own ? own : CqrsGatewayEndpoints.DefaultResolveActor(user);");
+            b.AppendLine("string ResolveOwnSubjectId(System.Security.Claims.ClaimsPrincipal user) => CqrsGatewayEndpoints.SubjectId(user, builder.Configuration[\"Cqrs:SubjectClaim\"]);");
         }
         if (hasPii)
         {
@@ -811,7 +809,7 @@ public static class HostProjectGenerator
             // dataSubject keeps exactly the refusal (or the throwaway-run opening) it had with no
             // hook: who may erase whom stays the host's own decision, never this wiring's.
             var erasureOpen = hasPii ? "allowUnauthorizedErasure" : "false";
-            b.AppendLine("    app.MapCqrsGateway(resolveActor: ResolveActor, authorize: (user, aggregate, command, aggregateId, payload, ct) =>");
+            b.AppendLine("    app.MapCqrsGateway(resolveActor: ResolveOwnSubjectId, authorize: (user, aggregate, command, aggregateId, payload, ct) =>");
             b.AppendLine("        string.Equals(aggregate, Generated.CommandAuthorization.DataSubjectAggregate, StringComparison.OrdinalIgnoreCase)");
             b.AppendLine($"            ? ({erasureOpen} ? Task.FromResult(true) : throw new CommandForbiddenException(");
             b.AppendLine("                \"erasure commands are refused until the host wires an authorize policy deciding who may send them; nothing was recorded\"))");
@@ -820,7 +818,7 @@ public static class HostProjectGenerator
         }
         else
         {
-            var actor = hasStateOwners ? "resolveActor: ResolveActor" : "";
+            var actor = hasStateOwners ? "resolveActor: ResolveOwnSubjectId" : "";
             b.AppendLine(hasPii
                 ? $"    app.MapCqrsGateway({(actor == "" ? "" : actor + ", ")}authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null).RequireAuthorization();"
                 : $"    app.MapCqrsGateway({actor}).RequireAuthorization();");

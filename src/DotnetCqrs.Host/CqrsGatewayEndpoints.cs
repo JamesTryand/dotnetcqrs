@@ -219,19 +219,48 @@ public static class CqrsGatewayEndpoints
     /// <c>JwtBearerOptions.MapInboundClaims = false</c>. Without it, ASP.NET Core's
     /// legacy inbound claim mapping silently rewrites short claim names to long
     /// WS-Fed-style URIs before <c>HttpContext.User</c> ever sees them — "oid" becomes
-    /// "http://schemas.microsoft.com/identity/claims/objectidentifier" — and every
-    /// claim lookup here returns null.</para></summary>
+    /// "http://schemas.microsoft.com/identity/claims/objectidentifier" — so it is not
+    /// found here, and the subject is taken: for Entra ID, one that differs from
+    /// application to application. Changing the setting later changes who everyone is.</para></summary>
     public static string DefaultResolveActor(ClaimsPrincipal user)
     {
         if (user.Identity?.IsAuthenticated != true) return "";
-        return user.FindFirstValue("oid")
-            ?? user.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? user.FindFirstValue("sub")
-            ?? user.FindFirstValue("azp")
-            ?? user.FindFirstValue("appid")
-            ?? user.Identity.Name
-            ?? "";
+        return SubjectId(user) is { Length: > 0 } person ? person : First(user, "azp", "appid", user.Identities.First().NameClaimType);
     }
+
+    /// <summary>Who the caller is, as what they own is compared with; "" when nothing in the token names them, so
+    /// they own nothing: never the application, which everyone who uses it shares.
+    ///
+    /// <para>With no <paramref name="claim"/> that is <c>oid</c>, then the token's subject. A deployment that names a
+    /// claim has only that one read, so nobody is known by two ids. A service account (<see cref="ServiceTokenStore"/>)
+    /// is its name either way: the host issued it, and it has no other claim.</para>
+    ///
+    /// <para>A generated host uses this both for the command's actor, which an aggregate that knows its owner compares
+    /// with (<c>requiredOwnership.stateField</c>), and for the caller's own subject id, which a read model's rows are
+    /// compared with (<c>via</c>). The id is kept in events for good, and is unique only to one sign-in server.</para></summary>
+    public static string SubjectId(ClaimsPrincipal user, string? claim = null)
+    {
+        if (user.Identity?.IsAuthenticated != true) return "";
+        if (user.Identity.AuthenticationType == ServiceTokenDefaults.Scheme) return First(user, ClaimTypes.NameIdentifier);
+        return claim switch
+        {
+            null or "" => First(user, "oid", ClaimTypes.NameIdentifier, "sub"),
+            // one claim under two names: inbound claim mapping turns the first into the second
+            "sub" or ClaimTypes.NameIdentifier => First(user, "sub", ClaimTypes.NameIdentifier),
+            _ => First(user, claim),
+        };
+    }
+
+    private static string First(ClaimsPrincipal user, params ReadOnlySpan<string> claims)
+    {
+        foreach (var claim in claims)
+            if (user.FindFirstValue(claim) is { } value && !string.IsNullOrWhiteSpace(value))
+                return value;
+        return "";
+    }
+
+    // What the system's own writers are called in an event's actor; no caller may be.
+    private static readonly string[] SystemNames = ["reactor:", "extcall:", "system:"];
 
     /// <summary>The longest <c>Idempotency-Key</c> accepted (contract G7); a longer one is a 400.</summary>
     public const int MaxIdempotencyKeyLength = 200;
@@ -321,7 +350,9 @@ public static class CqrsGatewayEndpoints
                 return Results.Problem("not authorized", statusCode: StatusCodes.Status403Forbidden);
         }
 
-        var actor = resolveActor(httpContext.User);
+        var actor = resolveActor(httpContext.User) ?? "";
+        if (SystemNames.Any(name => actor.StartsWith(name, StringComparison.OrdinalIgnoreCase)))
+            return Results.Problem("the caller's id is one of the system's own names", statusCode: StatusCodes.Status403Forbidden);
         var meta = new Dictionary<string, object>();
         if (!string.IsNullOrEmpty(actor))
             meta["actor"] = actor;

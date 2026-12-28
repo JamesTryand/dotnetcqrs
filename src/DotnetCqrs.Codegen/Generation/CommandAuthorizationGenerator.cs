@@ -28,7 +28,7 @@ namespace DotnetCqrs.Codegen.Generation;
 /// evaluator takes as parameters, the same shape <c>MapCqrsGateway</c>'s existing
 /// <c>resolveActor</c> already uses -- deliberately NOT fixed claim-type constants baked
 /// into this generator or into <c>DotnetCqrs.Host</c>. Unlike the raw actor id (where
-/// <c>oid</c>/<c>azp</c>/<see cref="System.Security.Claims.ClaimTypes.NameIdentifier"/>
+/// <c>oid</c>/<see cref="System.Security.Claims.ClaimTypes.NameIdentifier"/>/<c>azp</c>
 /// really are provider-standard claim types worth a generic default), the claim a role or
 /// an own id comes from is named by each host, and would mean nothing to another. The
 /// consuming project supplies both resolvers at its own <c>MapCqrsGateway(authorize: ...)</c>

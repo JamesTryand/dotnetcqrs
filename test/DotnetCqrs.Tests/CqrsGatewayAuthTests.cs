@@ -157,6 +157,50 @@ public class CqrsGatewayAuthTests : IAsyncDisposable
         Assert.Equal("", CqrsGatewayEndpoints.DefaultResolveActor(new ClaimsPrincipal(new ClaimsIdentity(claims))));
     }
 
+    /// <summary>
+    /// What a person is compared with when they own something. Only what names the caller counts: with nothing that
+    /// does, they own nothing, rather than sharing the application's name with everyone else who uses it.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "ann", "sub", "ann", "azp", "the-app")]
+    [InlineData(null, "ann", ClaimTypes.NameIdentifier, "ann", "azp", "the-app")]
+    [InlineData(null, "ann-object", "oid", "ann-object", "sub", "ann-pairwise")]
+    [InlineData(null, "ann-object", ClaimTypes.NameIdentifier, "ann-pairwise", "oid", "ann-object")]
+    [InlineData(null, "", "azp", "the-app", "name", "Ann")]
+    [InlineData(null, "", "sub", " ", "azp", "the-app")]
+    [InlineData("sub", "ann-pairwise", "oid", "ann-object", "sub", "ann-pairwise")]
+    [InlineData("oid", "", "sub", "ann", "azp", "the-app")] // the deployment named a claim this token has not
+    [InlineData("sub", "ann", ClaimTypes.NameIdentifier, "ann", "azp", "the-app")] // as inbound claim mapping leaves it
+    public void A_callers_own_id_is_never_the_applications(string? named, string id, string claim, string value, string other, string otherValue)
+        => Assert.Equal(id, CqrsGatewayEndpoints.SubjectId(
+            new ClaimsPrincipal(new ClaimsIdentity([new(claim, value), new(other, otherValue)], "test")), named));
+
+    [Fact]
+    public void A_service_account_is_its_name_whatever_claim_names_people()
+    {
+        var account = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, "intake")], ServiceTokenDefaults.Scheme));
+        foreach (var named in new[] { null, "sub", "oid", "staffId" })
+            Assert.Equal("intake", CqrsGatewayEndpoints.SubjectId(account, named));
+        Assert.Equal("", CqrsGatewayEndpoints.SubjectId(new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, "intake")]))));
+    }
+
+    [Fact]
+    public void A_blank_subject_is_nobody()
+        => Assert.Equal("the-app", CqrsGatewayEndpoints.DefaultResolveActor(
+            new ClaimsPrincipal(new ClaimsIdentity([new("sub", ""), new("azp", "the-app")], "test"))));
+
+    [Theory]
+    [InlineData("reactor:billing")]
+    [InlineData("extcall:mail")]
+    [InlineData("System:retention-policy")]
+    public async Task A_token_cannot_call_itself_by_one_of_the_systems_own_names(string name)
+    {
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MintToken(new Claim("sub", name)));
+        var response = await _client.PostAsync("/api/cqrs/task/s1/CreateTask", content: null);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(await _store.LoadStreamAsync("task", "s1"));
+    }
+
     [Fact]
     public async Task A_valid_tokens_oid_claim_becomes_the_appended_events_actor()
     {
