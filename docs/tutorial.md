@@ -904,9 +904,12 @@ The publisher waits for the server's acknowledgement before its checkpoint moves
 and publishes again under the event's id after a crash (the stream drops the
 duplicate). The ingest applies a message and then acknowledges it, with a command
 id from the message and the edge, so a redelivery is skipped. A refusal by the
-decider is acknowledged (the domain's answer), a conflict or a failure around
-the decision is redelivered after a pause and dead-lettered once its deliveries
-are used up, and an aggregate the system does not have is dead-lettered.
+decider is acknowledged (the domain's answer), except one because what the command
+needs does not exist yet (0.64.0: a refund that arrives before its sale). That one, a
+conflict, or a failure around the decision is redelivered after a pause and
+dead-lettered once its deliveries are used up, and an aggregate the system does not
+have is dead-lettered. A message whose dead letter could not be written stays with the
+carrier and is offered again (0.64.0).
 **Since 0.47.0** a newer version of an event the system has edges for than any of
 them names is held (offered again after `EdgeRetry.Hold`, 30 s by default) until
 a receiver that names it reads it, then applied once; the deliveries it spent

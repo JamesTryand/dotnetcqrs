@@ -27,12 +27,13 @@ public sealed record EdgeRetry(int MaxAttempts = 10, TimeSpan? Backoff = null, T
 /// skipped where it was already applied. Wire-compatible with pocketcqrs-extensions' <c>federation.Ingest</c> with
 /// <c>IngestConfig.Edges</c>, and the same outcomes:
 /// <list type="bullet">
-/// <item>applied, already applied, or refused by the decider (a refusal is the domain's answer, as at-least-once
+/// <item>applied, already applied, or refused by the decider for any other reason (a refusal is the domain's answer, as at-least-once
 /// delivery intends): acknowledged;</item>
-/// <item>a concurrency conflict, or a failure around the decision (the store unreachable): redelivered after
-/// <see cref="EdgeRetry.Delay"/>, and dead-lettered once <see cref="EdgeRetry.MaxAttempts"/> deliveries are used.
-/// (federation acknowledges any error other than a conflict as a refusal; dotnetcqrs can tell the two apart, so a
-/// failure is retried instead);</item>
+/// <item>a concurrency conflict, a failure around the decision (the store unreachable), or a refusal because what the
+/// command needs is not there yet (<see cref="DoesNotExistException"/>: a refund before its sale): redelivered after
+/// <see cref="EdgeRetry.Delay"/>, and dead-lettered once <see cref="EdgeRetry.MaxAttempts"/> deliveries are used. Edges
+/// of the message already finished are not sent again (as far as this process remembers);</item>
+/// <item>a dead letter that could not be written: redelivered after <see cref="EdgeRetry.Delay"/>, however often;</item>
 /// <item>an aggregate this system does not have, or a message that is not an edge message: dead-lettered and
 /// acknowledged;</item>
 /// <item>a newer version of an event this system has edges for than any of them names (its sender was deployed
@@ -49,9 +50,12 @@ public sealed class EdgeIngest(
 {
     private readonly EdgeRetry _retry = retry ?? new EdgeRetry();
     private readonly Action<string> _log = log ?? (_ => { });
-    // message id -> the delivery at which it was first found applicable and retried, so deliveries spent held are
-    // not counted against the retry budget
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _applicable = new();
+    // by message id, for one being retried
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Tries> _applicable = new();
+
+    // First: the delivery at which it was first found applicable, so deliveries spent held are not counted against the
+    // retry budget. Finished: the edges with nothing left to do.
+    private sealed record Tries(int First, HashSet<string> Finished);
 
     public string Name => EdgesNats.ConsumerName(peer);
 
@@ -97,8 +101,7 @@ public sealed class EdgeIngest(
         if (m is null || string.IsNullOrEmpty(m.Id) || m.Data is null)
         {
             var raw = msg.Data is null ? "" : System.Text.Encoding.UTF8.GetString(msg.Data);
-            await DeadLetterAsync(Unreadable(raw), "not an edge message", ct);
-            await msg.AckAsync(cancellationToken: ct);
+            await FinishAsync(msg, await DeadLetterAsync(Unreadable(raw), "not an edge message", ct), ct);
             return;
         }
 
@@ -119,41 +122,50 @@ public sealed class EdgeIngest(
         }
 
         Exception? again = null;
+        var unwritten = false; // a dead letter: the message is not let go before it is
+        var tries = _applicable.GetValueOrDefault(m.Id) ?? new Tries(delivered, []);
         foreach (var edge in matched)
         {
+            if (tries.Finished.Contains(edge.Id)) continue;
+            var written = true;
             EdgeCommand? translated;
             try { translated = edge.Translate(m); }
             catch (EdgeSequenceMissingException missing)
             {
                 // a sender too old to carry its stream position: never sent on without it, and never dropped quietly
-                await DeadLetterAsync(AsEvent(m), missing.Message, ct);
+                if (await DeadLetterAsync(AsEvent(m), missing.Message, ct)) tries.Finished.Add(edge.Id);
+                else unwritten = true;
                 continue;
             }
             if (translated is not { } c)
             {
                 _log($"edges: message {m.Id} has no target on edge {edge.Id}, dropped");
+                tries.Finished.Add(edge.Id);
                 continue;
             }
             var (outcome, cause) = await DispatchAsync(m, edge, c, ct);
-            if (outcome == Outcome.Retry) again = cause;
-            else if (outcome == Outcome.DeadLetter) await DeadLetterAsync(AsEvent(m), $"edge {edge.Id}: {cause?.Message}", ct);
+            if (outcome == Outcome.Retry) { again = cause; continue; }
+            if (outcome == Outcome.DeadLetter) written = await DeadLetterAsync(AsEvent(m), $"edge {edge.Id}: {cause?.Message}", ct);
+            if (written) tries.Finished.Add(edge.Id);
+            else unwritten = true;
         }
 
-        if (again is null)
+        if (again is not null && !unwritten && delivered - tries.First + 1 >= _retry.MaxAttempts)
         {
-            _applicable.TryRemove(m.Id, out _);
-            await msg.AckAsync(cancellationToken: ct);
-            return;
+            unwritten = !await DeadLetterAsync(AsEvent(m), $"retry budget exhausted: {again.Message}", ct);
+            again = null;
         }
-        var first = _applicable.GetOrAdd(m.Id, delivered);
-        if (delivered - first + 1 >= _retry.MaxAttempts)
-        {
-            _applicable.TryRemove(m.Id, out _);
-            await DeadLetterAsync(AsEvent(m), $"retry budget exhausted: {again.Message}", ct);
-            await msg.AckAsync(cancellationToken: ct);
-            return;
-        }
-        await msg.NakAsync(new AckOpts { NakDelay = _retry.Delay }, ct);
+        var finished = again is null && !unwritten;
+        if (finished) _applicable.TryRemove(m.Id, out _);
+        else _applicable[m.Id] = tries;
+        await FinishAsync(msg, finished, ct);
+    }
+
+    // acknowledged when there is nothing left to do for it, offered again after the pause when there is
+    private async Task FinishAsync(INatsJSMsg<byte[]> msg, bool finished, CancellationToken ct)
+    {
+        if (finished) await msg.AckAsync(cancellationToken: ct);
+        else await msg.NakAsync(new AckOpts { NakDelay = _retry.Delay }, ct);
     }
 
     // a later version of an event the edges name than any of them names
@@ -189,6 +201,10 @@ public sealed class EdgeIngest(
         {
             return (Outcome.Retry, ex);
         }
+        catch (DoesNotExistException ex)
+        {
+            return (Outcome.Retry, ex); // what it needs may still arrive
+        }
         catch (Exception ex) when (DeciderRegistry.IsRejection(ex))
         {
             _log($"edges: message {m.Id} on edge {edge.Id}: {c.Command.Name} refused: {ex.Message}");
@@ -200,11 +216,20 @@ public sealed class EdgeIngest(
         }
     }
 
-    private async Task DeadLetterAsync(Event ev, string error, CancellationToken ct)
+    // whether it was written
+    private async Task<bool> DeadLetterAsync(Event ev, string error, CancellationToken ct)
     {
         _log($"edges: message {ev.Id} dead-lettered: {error}");
-        try { await deadLetters.AddDeadLetterAsync(Name, ev, error, ct); }
-        catch (Exception ex) { _log($"edges: could not record dead letter for {ev.Id}: {ex.Message}"); }
+        try
+        {
+            await deadLetters.AddDeadLetterAsync(Name, ev, error, ct);
+            return true;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log($"edges: could not record the dead letter for {ev.Id}, offered again: {ex.Message}");
+            return false;
+        }
     }
 
     // The message as a dead letter's event, as federation records it: its id, event name, data and correlation.

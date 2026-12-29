@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DotnetCqrs.EventStore;
+using DotnetCqrs.Outbox;
 
 namespace DotnetCqrs.ExtCalling;
 
@@ -15,10 +16,11 @@ namespace DotnetCqrs.ExtCalling;
 /// <item>A follow-up refused for a concurrency conflict (another write landed on its target stream) is dispatched again
 /// at once, up to three times, since its decider decides afresh against the stream as it now is; still conflicting, it
 /// is an attempt like a failed call. Any other refusal dead-letters the source event, as before.</item>
+/// <item>An entry whose rule is no longer configured is dead-lettered: the call was owed, and is not made.</item>
 /// </list>
 /// <see cref="RunAsync"/> processes what is due, then waits until it is woken (<see cref="Nudge"/>, called as an entry is
 /// recorded) or the next retry falls due. That wait is a back-off timer for a failing outside service, never a wait
-/// for data to appear. One worker per consumer name (a single writer); <see cref="ProcessDueAsync"/> is one pass, for
+/// for data to appear. A pass the database fails is tried again after a growing wait, at most a minute. One worker per consumer name (a single writer); <see cref="ProcessDueAsync"/> is one pass, for
 /// tests.
 /// </summary>
 public sealed class ExtCallOutboxWorker
@@ -57,16 +59,24 @@ public sealed class ExtCallOutboxWorker
     /// <summary>Processes what is due, then waits to be woken or for the next retry, until cancelled.</summary>
     public async Task RunAsync(CancellationToken ct)
     {
+        var failures = 0;
         while (!ct.IsCancellationRequested)
         {
+            DateTimeOffset? next;
             try
             {
                 while (await ProcessDueAsync(ct) > 0) { }
+                next = await _config.Outbox.NextDueAsync(_consumer, ct);
+                failures = 0;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception ex) { _log($"extcall outbox pass failed: consumer={_consumer} error={ex.Message}"); }
+            catch (Exception ex)
+            {
+                var again = FailedPass.Wait(++failures);
+                next = Time.GetUtcNow() + again;
+                _log($"extcall outbox pass failed, tried again in {again.TotalSeconds:0} s: consumer={_consumer} error={ex.Message}");
+            }
 
-            var next = await _config.Outbox.NextDueAsync(_consumer, ct);
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var woken = _wake.WaitAsync(wait.Token);
             var waits = new List<Task> { woken };
@@ -94,8 +104,8 @@ public sealed class ExtCallOutboxWorker
         var ev = entry.Event;
         if (!_rules.TryGetValue(ev.Type, out var rule))
         {
-            // The rule is gone from the configuration: nothing is to be called for it any more.
-            await _config.Outbox.RemoveAsync(entry.Id, ct);
+            // The rule is gone from the configuration: how to call is not known, but the call was owed.
+            await DeadLetterAsync(entry, $"no rule for {ev.Type} any more", ct);
             return;
         }
 

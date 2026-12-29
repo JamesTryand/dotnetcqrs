@@ -207,6 +207,89 @@ public class EdgesNatsTests
         Assert.Empty(await store.ListDeadLettersAsync());
     }
 
+    // A message that arrived before what it needs (a refund before its sale) is offered again, and applied once that is
+    // there; one that never finds it is kept as a dead letter. Any other refusal is the domain's answer, and finished.
+    [SkippableFact]
+    public async Task A_message_for_something_not_there_yet_is_tried_again_then_kept()
+    {
+        Skip.If(Server is null, "DOTNETCQRS_NATS_SERVER is not set");
+        using var server = new NatsServer();
+        server.Start();
+        await using var nats = new NatsConnection(new NatsOpts { Url = server.Url });
+        var js = await StreamAsync(nats);
+        foreach (var id in new[] { "early", "orphan", "refused" }) await SendVersionAsync(js, id, 2);
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var tries = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        var registry = new DeciderRegistry(store);
+        registry.Register("lead", new Decider<int>
+        {
+            InitialState = () => 0,
+            Decide = (_, c) =>
+            {
+                var id = JsonNode.Parse(c.Payload)!["leadId"]!.GetValue<string>();
+                var nth = tries.AddOrUpdate(id, 1, (_, n) => n + 1);
+                return id switch
+                {
+                    "refused" => throw new InvalidOperationException("a rating is at least 1"),
+                    "early" when nth == 3 => [new NewEvent("LeadStarted", c.Payload)],
+                    _ => throw new DoesNotExistException("lead does not exist"),
+                };
+            },
+            Evolve = (n, _) => n + 1,
+        });
+        using var stop = new CancellationTokenSource();
+        var run = new EdgeIngest(js, "personal-data", [InAt(2)], registry, store, new EdgeRetry(MaxAttempts: 4, Backoff: TimeSpan.FromMilliseconds(100))).RunAsync(stop.Token);
+        Assert.Single(await EventuallyAsync(store, "lead", "early", 1));
+        for (var i = 0; i < 100 && (await store.ListDeadLettersAsync()).Count == 0; i++) await Task.Delay(100);
+        await Task.Delay(500); // and nothing more comes of any of them
+        stop.Cancel();
+        await run;
+        var letter = Assert.Single(await store.ListDeadLettersAsync());
+        Assert.Equal("orphan", letter.Event.Id);
+        Assert.Contains("lead does not exist", letter.Error);
+        Assert.Equal((3, 4, 1), (tries["early"], tries["orphan"], tries["refused"]));
+    }
+
+    private sealed class LettersFailOnce(IDeadLetterStore inner) : IDeadLetterStore
+    {
+        private int _left = 1;
+        public Task AddDeadLetterAsync(string consumer, Event ev, string error, CancellationToken ct = default) =>
+            Interlocked.Decrement(ref _left) >= 0 ? throw new IOException("database unreachable") : inner.AddDeadLetterAsync(consumer, ev, error, ct);
+        public Task<IReadOnlyList<DeadLetter>> ListDeadLettersAsync(bool includeResolved = false, CancellationToken ct = default) => inner.ListDeadLettersAsync(includeResolved, ct);
+        public Task ResolveDeadLetterAsync(long id, CancellationToken ct = default) => inner.ResolveDeadLetterAsync(id, ct);
+    }
+
+    // A dead letter that could not be written leaves the message with the carrier: it was acknowledged, and gone.
+    // Of a message on two edges, only what is not finished is tried again.
+    [SkippableFact]
+    public async Task A_message_is_not_let_go_until_its_dead_letter_is_written()
+    {
+        Skip.If(Server is null, "DOTNETCQRS_NATS_SERVER is not set");
+        using var server = new NatsServer();
+        server.Start();
+        await using var nats = new NatsConnection(new NatsOpts { Url = server.Url });
+        var js = await StreamAsync(nats);
+        await SendVersionAsync(js, "c-1", 2);
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var refusals = 0;
+        var registry = new DeciderRegistry(store);
+        registry.Register("lead", new Decider<int>
+        {
+            InitialState = () => 0,
+            Decide = (_, _) => { Interlocked.Increment(ref refusals); throw new InvalidOperationException("refused"); },
+            Evolve = (n, _) => n,
+        });
+        using var stop = new CancellationTokenSource();
+        var run = new EdgeIngest(js, "personal-data", [InAt(2), InAt(2) with { Id = "to-nowhere", Aggregate = "nowhere" }], registry,
+            new LettersFailOnce(store), new EdgeRetry(Backoff: TimeSpan.FromMilliseconds(100))).RunAsync(stop.Token);
+        for (var i = 0; i < 100 && (await store.ListDeadLettersAsync()).Count == 0; i++) await Task.Delay(100);
+        await Task.Delay(500);
+        stop.Cancel();
+        await run;
+        Assert.Equal("c-1", Assert.Single(await store.ListDeadLettersAsync()).Event.Id);
+        Assert.Equal(1, refusals);
+    }
+
     // The deliveries a message spent held do not count against the retry budget: held many times, then failing once
     // when it can first be applied, it is retried, not dead-lettered at once.
     [SkippableFact]

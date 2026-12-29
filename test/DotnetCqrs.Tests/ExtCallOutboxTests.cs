@@ -43,6 +43,59 @@ public class ExtCallOutboxTests
         }
     }
 
+    /// <summary>The store's outbox, with the database gone for one look at what is due next, or one at what is due.</summary>
+    private sealed class FailsOnce(IExtCallOutbox inner, bool atNextDue) : IExtCallOutbox
+    {
+        private int _left = 1;
+        private void Fail(bool here) { if (here && Interlocked.Decrement(ref _left) >= 0) throw new IOException("database unreachable"); }
+        public Task EnqueueAsync(string consumer, Event ev, DateTimeOffset now, CancellationToken ct = default) => inner.EnqueueAsync(consumer, ev, now, ct);
+        public Task<IReadOnlyList<ExtCallOutboxEntry>> DueAsync(string consumer, DateTimeOffset now, int limit, CancellationToken ct = default)
+        { Fail(!atNextDue); return inner.DueAsync(consumer, now, limit, ct); }
+        public Task<DateTimeOffset?> NextDueAsync(string consumer, CancellationToken ct = default) { Fail(atNextDue); return inner.NextDueAsync(consumer, ct); }
+        public Task UpdateAsync(long id, int attempts, DateTimeOffset nextAttemptAt, string? followUps, int dispatched, CancellationToken ct = default) =>
+            inner.UpdateAsync(id, attempts, nextAttemptAt, followUps, dispatched, ct);
+        public Task RemoveAsync(long id, CancellationToken ct = default) => inner.RemoveAsync(id, ct);
+        public Task<IReadOnlyDictionary<string, long>> StartsAsync(string consumer, CancellationToken ct = default) => inner.StartsAsync(consumer, ct);
+        public Task RecordStartsAsync(string consumer, IReadOnlyDictionary<string, long> starts, CancellationToken ct = default) => inner.RecordStartsAsync(consumer, starts, ct);
+    }
+
+    // It stopped for good, and nobody was told: the call waiting was never made, nor any after it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_worker_goes_on_after_the_database_fails_once(bool atNextDue)
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var dispatcher = new FakeDispatcher((_, _) => null) { Expected = 2 };
+        var calls = 0;
+        var (consumer, _) = await BuildAsync(store, dispatcher, retry: new RetryPolicy(MaxAttempts: 3, Backoff: TimeSpan.FromMilliseconds(50)),
+            respond: _ => new HttpResponseMessage(Interlocked.Increment(ref calls) == 1 ? HttpStatusCode.BadGateway : HttpStatusCode.OK),
+            outbox: new FailsOnce(store, atNextDue));
+        await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
+
+        using var stop = new CancellationTokenSource();
+        var run = consumer.Worker.RunAsync(stop.Token);
+        await dispatcher.AllApplied.Task.WaitAsync(TimeSpan.FromSeconds(10)); // nothing new is recorded to wake it
+        stop.Cancel();
+        await run;
+    }
+
+    [Fact]
+    public async Task A_call_whose_rule_was_taken_away_is_kept_as_a_dead_letter()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var (consumer, handler) = await BuildAsync(store, new FakeDispatcher((_, _) => null));
+        var refund = (await store.AppendAsync("order", "o1", 0, [new NewEvent("RefundDue", "{}")]))[0];
+        await store.EnqueueAsync("extcall:verify", refund, DateTimeOffset.UtcNow); // as an earlier configuration did
+
+        await consumer.Worker.ProcessDueAsync();
+
+        var letter = Assert.Single(await store.ListDeadLettersAsync());
+        Assert.Contains("no rule for RefundDue any more", letter.Error);
+        Assert.Null(await store.NextDueAsync("extcall:verify"));
+        Assert.Equal(0, handler.CallCount);
+    }
+
     private static ConcurrencyException Conflict(string id) => new("task", id, 2, 1);
 
     private static Rule TwoTasksRule() => new()
@@ -54,13 +107,14 @@ public class ExtCallOutboxTests
     };
 
     private static async Task<(ExtCallerConsumer Consumer, FakeHandler Handler)> BuildAsync(SqliteEventStore store, IFollowUpDispatcher dispatcher,
-        TimeProvider? time = null, RetryPolicy? retry = null, Func<HttpRequestMessage, HttpResponseMessage>? respond = null)
+        TimeProvider? time = null, RetryPolicy? retry = null, Func<HttpRequestMessage, HttpResponseMessage>? respond = null,
+        IExtCallOutbox? outbox = null)
     {
         var handler = new FakeHandler(respond ?? (_ => new HttpResponseMessage(HttpStatusCode.OK)));
         var consumer = await ExtCallerConsumer.RegisterAsync(new ConsumerEngine(store, store), new ExtCallerConfig
         {
             Name = "verify", Rules = [TwoTasksRule()], Http = new HttpClient(handler), Dispatcher = dispatcher,
-            DeadLetters = store, Outbox = store, Time = time ?? TimeProvider.System, Retry = retry ?? new RetryPolicy(),
+            DeadLetters = store, Outbox = outbox ?? store, Time = time ?? TimeProvider.System, Retry = retry ?? new RetryPolicy(),
         });
         return (consumer, handler);
     }

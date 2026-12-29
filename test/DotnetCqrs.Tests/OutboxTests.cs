@@ -18,6 +18,32 @@ public class OutboxTests
         public void Advance(TimeSpan by) => _now += by;
     }
 
+    private sealed class FailsOnce(IOutbox inner) : IOutbox
+    {
+        private int _left = 1;
+        public Task EnqueueAsync(string consumer, string key, string payload, DateTimeOffset due, CancellationToken ct = default) => inner.EnqueueAsync(consumer, key, payload, due, ct);
+        public Task<IReadOnlyList<OutboxEntry>> DueAsync(string consumer, DateTimeOffset now, int limit, CancellationToken ct = default) =>
+            Interlocked.Decrement(ref _left) >= 0 ? throw new IOException("database unreachable") : inner.DueAsync(consumer, now, limit, ct);
+        public Task<DateTimeOffset?> NextDueAsync(string consumer, CancellationToken ct = default) => inner.NextDueAsync(consumer, ct);
+        public Task RetryAsync(string consumer, string key, int attempts, DateTimeOffset due, CancellationToken ct = default) => inner.RetryAsync(consumer, key, attempts, due, ct);
+        public Task RemoveAsync(string consumer, string key, CancellationToken ct = default) => inner.RemoveAsync(consumer, key, ct);
+    }
+
+    // It slept until something new was recorded, so what was due waited for as long as that took.
+    [Fact]
+    public async Task What_is_due_is_done_after_the_database_fails_once()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        await ((IOutbox)store).EnqueueAsync("review", "s1", "{}", T0);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new OutboxWorker(new FailsOnce(store), "review", (_, _) => { done.TrySetResult(); return Task.FromResult(OutboxOutcome.Done); });
+        using var stop = new CancellationTokenSource();
+        var run = worker.RunAsync(stop.Token);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        stop.Cancel();
+        await run;
+    }
+
     [Fact]
     public async Task Only_a_consumers_entries_that_are_due_come_back_soonest_first()
     {

@@ -7,7 +7,7 @@ public delegate Task<OutboxOutcome> OutboxHandler(OutboxEntry entry, Cancellatio
 /// <summary>
 /// Does one consumer's outbox work as it falls due. <see cref="RunAsync"/> does what is due, then waits until it is
 /// woken (<see cref="Nudge"/>, called when work is recorded) or the next entry falls due. That wait is the clock, never
-/// a poll for new work. One worker per consumer (a single writer); <see cref="ProcessDueAsync"/> is one pass, for
+/// a poll for new work. A pass the database fails is tried again after a growing wait, at most a minute. One worker per consumer (a single writer); <see cref="ProcessDueAsync"/> is one pass, for
 /// tests.
 /// </summary>
 public sealed class OutboxWorker(IOutbox outbox, string consumer, OutboxHandler handler, TimeProvider? time = null, Action<string>? log = null)
@@ -35,16 +35,23 @@ public sealed class OutboxWorker(IOutbox outbox, string consumer, OutboxHandler 
     /// <summary>Does what is due, then waits to be woken or for the next entry, until cancelled.</summary>
     public async Task RunAsync(CancellationToken ct)
     {
+        var failures = 0;
         while (!ct.IsCancellationRequested)
         {
-            DateTimeOffset? next = null;
+            DateTimeOffset? next;
             try
             {
                 while (await ProcessDueAsync(ct).ConfigureAwait(false) > 0) { }
                 next = await outbox.NextDueAsync(consumer, ct).ConfigureAwait(false);
+                failures = 0;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception ex) { _log($"outbox pass failed: consumer={consumer} error={ex.Message}"); }
+            catch (Exception ex)
+            {
+                var again = FailedPass.Wait(++failures);
+                next = _time.GetUtcNow() + again;
+                _log($"outbox pass failed, tried again in {again.TotalSeconds:0} s: consumer={consumer} error={ex.Message}");
+            }
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var waits = new List<Task> { _wake.WaitAsync(wait.Token) };
