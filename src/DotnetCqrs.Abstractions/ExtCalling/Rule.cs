@@ -25,8 +25,8 @@ public sealed class Rule
     public required Func<Event, HttpRequestMessage> BuildRequest { get; init; }
 
     /// <summary>Turns a successful response into zero or more follow-up commands. A
-    /// thrown exception is treated as a permanent failure for this event (dead-lettered),
-    /// same as a <see cref="BuildRequest"/> or outbound-call failure.</summary>
+    /// thrown exception is a permanent failure for this event, dead-lettered at once; a <see cref="BuildRequest"/> that
+    /// throws, or a call that fails, is tried again up to <see cref="RetryPolicy.MaxAttempts"/> times first.</summary>
     public required Func<Event, HttpResponseMessage, Task<IReadOnlyList<FollowUp>>> HandleResponse { get; init; }
 
     /// <summary>Calls out for every past event too. Without it a rule calls only for events after its start (see
