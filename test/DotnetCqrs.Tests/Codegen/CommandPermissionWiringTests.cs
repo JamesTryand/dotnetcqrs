@@ -41,7 +41,7 @@ public class CommandPermissionWiringTests
         Assert.Contains("var roleClaim = builder.Configuration[\"Cqrs:RoleClaim\"] ?? \"role\";", program);
         Assert.Contains("authorize: (user, aggregate, command, aggregateId, payload, ct) =>", program);
         Assert.Contains("Generated.CommandAuthorization.AuthorizeAsync(user, aggregate, command, aggregateId, payload,", program);
-        Assert.Contains("readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct)).RequireAuthorization();", program);
+        Assert.Contains("readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct), requests: Generated.CommandRequests.All).RequireAuthorization();", program);
         // dataSubject keeps the refusal it had with no hook (no personal data here, so no throwaway switch).
         Assert.Contains("? (false ? Task.FromResult(true) : throw new CommandForbiddenException(", program);
         Assert.DoesNotContain("app.MapCqrsGateway();", program);
@@ -57,7 +57,7 @@ public class CommandPermissionWiringTests
     {
         var program = ProgramFor("state-ownership.json");
         Assert.Contains("string ResolveOwnSubjectId(System.Security.Claims.ClaimsPrincipal user) => CqrsGatewayEndpoints.SubjectId(user, builder.Configuration[\"Cqrs:SubjectClaim\"]);", program);
-        Assert.Contains("readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct)).RequireAuthorization();", program);
+        Assert.Contains("readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct), requests: Generated.CommandRequests.All).RequireAuthorization();", program);
         Assert.Contains("app.MapCqrsGateway(resolveActor: ResolveOwnSubjectId, authorize: (user, aggregate, command, aggregateId, payload, ct) =>", program);
 
         // an owner an aggregate decides is enough: nothing else need be declared
@@ -73,7 +73,7 @@ public class CommandPermissionWiringTests
         var none = new Dictionary<string, string>();
         var alone = HostProjectGenerator.Generate(doc, DocumentMapper.Map(doc), "Host",
             Path.Combine(RepoRoot(), "src", "DotnetCqrs", "DotnetCqrs.csproj"), none).Single(f => f.Name == "Program.cs").Source;
-        Assert.Contains("app.MapCqrsGateway(resolveActor: ResolveOwnSubjectId).RequireAuthorization();", alone);
+        Assert.Contains("app.MapCqrsGateway(resolveActor: ResolveOwnSubjectId, requests: Generated.CommandRequests.All).RequireAuthorization();", alone);
     }
 
     [Fact]
@@ -106,7 +106,30 @@ public class CommandPermissionWiringTests
         Assert.DoesNotContain("ResolveOwnRole", program);
         Assert.DoesNotContain("Cqrs:SubjectClaim", program);
         // its personal data keeps the erasure switch exactly as it was; every command still needs a service token
-        Assert.Contains("app.MapCqrsGateway(authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null).RequireAuthorization();", program);
+        Assert.Contains("app.MapCqrsGateway(authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null, requests: Generated.CommandRequests.All).RequireAuthorization();", program);
+    }
+
+    /// <summary>What each command must carry is what the document does not call optional, and the id it is sent to.</summary>
+    [Fact]
+    public void A_generated_host_checks_what_each_command_must_carry()
+    {
+        var node = JsonNode.Parse(File.ReadAllText(TestDataPath("state-ownership.json")))!;
+        var fields = node["commands"]!.AsObject().First().Value!["fields"]!.AsArray();
+        fields[0]!["idAttribute"] = true;
+        fields.Add(JsonNode.Parse("""{"name":"reason","type":"string"}"""));
+        fields.Add(JsonNode.Parse("""{"name":"remark","type":"string","optional":true}"""));
+        var id = fields[0]!["name"]!.GetValue<string>();
+        // its scenarios send it too: what one that is accepted leaves out would not be needed
+        foreach (var scenario in node["slices"]!.AsArray().SelectMany(s => s!["scenarios"]!.AsArray()))
+            if (scenario!["when"]?["commandId"]?.GetValue<string>() == node["commands"]!.AsObject().First().Key && scenario["when"]!["data"] is JsonObject sent)
+                sent["reason"] = "x";
+        var mapped = DocumentMapper.Map(DocumentLoader.Parse(node.ToJsonString()));
+
+        var (aggregate, command) = mapped.Domains.SelectMany(d => d.Commands.Select(c => (d.Aggregate, c))).Single(x => x.c.Needs.Contains("reason"));
+        Assert.Equal(id, command.IdField);
+        Assert.Contains("branchId", command.Needs);
+        Assert.DoesNotContain("remark", command.Needs);
+        Assert.Contains($"{{ \"{aggregate}\", \"{command.Name}\", \"{id}\", [{string.Join(", ", command.Needs.Select(n => $"\"{n}\""))}] }},", CommandRequestsGenerator.Generate(mapped.Domains).Source);
     }
 
     private const string RoleProgram = """

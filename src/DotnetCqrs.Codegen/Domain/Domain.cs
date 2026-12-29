@@ -49,6 +49,13 @@ public sealed class Command
 
     public List<Field> Fields { get; } = [];
 
+    /// <summary>The field (sanitized) holding the id the command is sent to: the first marked idAttribute; null for
+    /// none.</summary>
+    public string? IdField { get; init; }
+
+    /// <summary>The fields (sanitized) the document does not call optional: a request from outside must carry each.</summary>
+    public IReadOnlyList<string> Needs { get; init; } = [];
+
     /// <summary>May only succeed on a fresh stream — the "create" of the aggregate;
     /// generated code refuses a repeat.</summary>
     public bool Once { get; init; }

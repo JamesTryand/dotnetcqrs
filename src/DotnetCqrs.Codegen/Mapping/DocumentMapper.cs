@@ -690,6 +690,11 @@ public sealed partial class DocumentMapper
 
     private static string Shape(Model.Field f) => Cardinality(f) == "list" ? "a list of " + f.Type : f.Type;
 
+    /// <summary>Whether a scenario shows the command accepted without this field, so a request may leave it out too: a
+    /// document never refuses what it shows accepted.</summary>
+    private bool LeftOut(string commandId, string field) => (_document.Slices ?? []).SelectMany(s => s.Scenarios ?? []).OfType<StateChangeScenario>()
+        .Any(s => s.When.CommandId == commandId && s.When.Data is { ValueKind: JsonValueKind.Object } sent && !sent.TryGetProperty(field, out _));
+
     private Domain.Command BuildCommand(string aggregate, string id, CommandDef cmd, IReadOnlyList<string> eventIds, bool once, bool requiresExisting,
         bool canBeginAgain = false, string? sliceId = null, IReadOnlyList<OutcomeDef>? outcomes = null)
     {
@@ -699,6 +704,8 @@ public sealed partial class DocumentMapper
         var command = new Domain.Command
         {
             Name = CommandName(id),
+            IdField = cmd.Fields?.FirstOrDefault(f => f.IdAttribute == true) is { } own ? Names.SanitizeName(own.Name) : null,
+            Needs = (cmd.Fields ?? []).Where(f => f.Optional != true && !LeftOut(id, f.Name)).Select(f => Names.SanitizeName(f.Name)).ToList(),
             Once = once,
             CanBeginAgain = canBeginAgain,
             RequiresExisting = requiresExisting,

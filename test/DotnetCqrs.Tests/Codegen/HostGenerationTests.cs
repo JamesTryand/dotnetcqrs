@@ -206,7 +206,7 @@ public class HostGenerationTests : IDisposable, IClassFixture<PostgresFixture>, 
             .Single(f => f.Name == "Program.cs").Source;
 
         // Closed by default: no authorize unless the throwaway switch is set, and the switch is loud.
-        Assert.Contains("app.MapCqrsGateway(authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null).RequireAuthorization();", program);
+        Assert.Contains("app.MapCqrsGateway(authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null, requests: Generated.CommandRequests.All).RequireAuthorization();", program);
         Assert.Contains("DOTNETCQRS_ALLOW_UNAUTHORIZED_ERASURE", program);
         Assert.Contains("WARNING: DOTNETCQRS_ALLOW_UNAUTHORIZED_ERASURE=1", program);
         Assert.DoesNotContain("app.MapCqrsGateway();", program.Replace("app.MapCqrsGateway(forward", ""));

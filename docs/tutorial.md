@@ -953,6 +953,18 @@ sign in, and pick one that names the person, never the application (`azp`). For
 Entra ID set `JwtBearerOptions.MapInboundClaims = false`, so that `oid` is found:
 its `sub` differs from application to application.
 
+The gateway also refuses (`400`, nothing recorded) a request the document does not describe: a field neither
+marked `optional` nor left out by a scenario that is accepted is absent or `null`, or the `idAttribute`
+field is not the id in the address.
+`generate --host` writes the table (`Generated.CommandRequests`) and passes it to
+`MapCqrsGateway(requests: ...)`. It holds for every caller, and is checked after `authorize` and after an
+`Idempotency-Key`'s saved answer. What the host sends itself (a reaction, a link, a call out's answer) is not
+checked; what a `GatewayFollowUpDispatcher` in another program sends is, and one refused is kept there as a
+dead letter. A hand-written route is not either, and can call `Generated.CommandRequests.All.Refusal(...)`.
+**Upgrading from before 0.66.0:** first look for a caller that leaves out a field the document does not call
+`optional`, and mark it or send it. A `Program.cs` generated earlier checks nothing until it is generated again
+or passes `requests:` itself.
+
 **Upgrading from before 0.63.0:** the actor was the application for a person
 whose token has an `azp` (or `appid`) and no `oid` that is found. It is the person
 now, so what was recorded under the application's id is nobody's: its owners get

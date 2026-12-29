@@ -80,12 +80,18 @@ public static class CqrsGatewayEndpoints
     /// When supplied and it returns <c>false</c>, or throws <c>CommandForbiddenException</c>
     /// (answered with its message), the request is refused with 403
     /// before <see cref="DeciderRegistry.HandleWithMetaAsync"/> ever loads any
-    /// aggregate state.</para></summary>
+    /// aggregate state.</para>
+    ///
+    /// <para><paramref name="requests"/> is what each command must carry (<see cref="CommandRequests"/>): a request
+    /// missing a field, or naming another id than the one it is sent to, is 400. It is no permission, so it holds for
+    /// every caller. It is asked just before the decision: after <paramref name="authorize"/>, so a caller who may not
+    /// send a command learns nothing about it, and after an <c>Idempotency-Key</c>'s saved answer, so what was accepted
+    /// stays accepted. Null checks nothing.</para></summary>
     public static RouteHandlerBuilder MapCqrsGateway(
         this IEndpointRouteBuilder endpoints, string prefix = "/api/cqrs",
         Func<ClaimsPrincipal, string>? resolveActor = null,
         Func<ClaimsPrincipal, string, string, string, JsonElement, CancellationToken, Task<bool>>? authorize = null,
-        RequestDelegate? forward = null)
+        RequestDelegate? forward = null, CommandRequests? requests = null)
     {
         resolveActor ??= DefaultResolveActor;
         // The host's IIdempotencyStore from DI (resolved per request, never a handler parameter: an unregistered
@@ -108,7 +114,7 @@ public static class CqrsGatewayEndpoints
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 var idempotency = httpContext.RequestServices.GetService<IIdempotencyStore>() ?? fallbackIdempotency.Value;
                 var result = await HandleAsync(aggregate, aggregateId, command, request, httpContext, registry, resolveActor, authorize,
-                    idempotency, keyLocks, ct);
+                    requests, idempotency, keyLocks, ct);
                 metrics?.RecordCommand(
                     (result as IStatusCodeHttpResult)?.StatusCode ?? StatusCodes.Status200OK,
                     System.Diagnostics.Stopwatch.GetElapsedTime(started));
@@ -269,7 +275,7 @@ public static class CqrsGatewayEndpoints
         string aggregate, string aggregateId, string command, HttpRequest request, HttpContext httpContext,
         DeciderRegistry registry, Func<ClaimsPrincipal, string> resolveActor,
         Func<ClaimsPrincipal, string, string, string, JsonElement, CancellationToken, Task<bool>>? authorize,
-        IIdempotencyStore idempotency, KeyedLocks keyLocks, CancellationToken ct)
+        CommandRequests? requests, IIdempotencyStore idempotency, KeyedLocks keyLocks, CancellationToken ct)
     {
         (aggregate, aggregateId, command) = DecodedRoute(httpContext, aggregate, aggregateId, command);
 
@@ -371,8 +377,12 @@ public static class CqrsGatewayEndpoints
         if (!string.IsNullOrEmpty(correlationId))
             meta["correlationId"] = correlationId;
 
+        IResult? Wrong() => requests?.Refusal(aggregate, command, aggregateId, payloadDocument.RootElement) is { } wrong
+            ? Results.Problem(wrong, statusCode: StatusCodes.Status400BadRequest, title: "malformed command")
+            : null;
+
         if (idempotencyKey.Length == 0)
-            return (await DecideAsync(aggregate, aggregateId, command, payload, meta, httpContext, registry, ct)).Result;
+            return Wrong() ?? (await DecideAsync(aggregate, aggregateId, command, payload, meta, httpContext, registry, ct)).Result;
 
         // Contract G7. Looked up after authorization, so a replay never skips the role check. One request per key
         // at a time on this node, so a duplicate sent while the first is deciding waits and is then replayed
@@ -399,6 +409,7 @@ public static class CqrsGatewayEndpoints
                     : Results.Problem("Idempotency-Key already used for a different request",
                         statusCode: StatusCodes.Status422UnprocessableEntity, title: "idempotency key reused");
 
+            if (Wrong() is { } refused) return refused;
             var (result, accepted) = await DecideAsync(aggregate, aggregateId, command, payload, meta, httpContext, registry, ct);
             if (accepted is not null)
             {

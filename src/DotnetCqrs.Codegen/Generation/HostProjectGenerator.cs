@@ -134,6 +134,7 @@ public static class HostProjectGenerator
         // CommandAuthorizationGenerator's own doc comment for why this can't be emitted
         // per-aggregate/per-command the way everything else above is.
         files.Add(CommandAuthorizationGenerator.Generate(mapped.Domains, mapped.ErasureRequest));
+        files.Add(CommandRequestsGenerator.Generate(mapped.Domains));
 
         var pinned = version ?? GeneratorVersion;
         files.Add(dotnetCqrsProjectPath is null
@@ -804,6 +805,8 @@ public static class HostProjectGenerator
         b.AppendLine("        ? CqrsGatewayEndpoints.ForwardTo(new HttpClient { BaseAddress = writerUrl })");
         b.AppendLine("        : CqrsGatewayEndpoints.RefuseReadOnly);");
         b.AppendLine("else");
+        // What each command must carry (Generated/CommandRequests.cs) is checked whoever sends it.
+        const string requests = "requests: Generated.CommandRequests.All";
         if (hasCommandPolicies)
         {
             // dataSubject keeps exactly the refusal (or the throwaway-run opening) it had with no
@@ -814,14 +817,14 @@ public static class HostProjectGenerator
             b.AppendLine($"            ? ({erasureOpen} ? Task.FromResult(true) : throw new CommandForbiddenException(");
             b.AppendLine("                \"erasure commands are refused until the host wires an authorize policy deciding who may send them; nothing was recorded\"))");
             b.AppendLine("            : Generated.CommandAuthorization.AuthorizeAsync(user, aggregate, command, aggregateId, payload,");
-            b.AppendLine("                readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct)).RequireAuthorization();");
+            b.AppendLine("                readModelDb, ResolveOwnRole, ResolveOwnSubjectId, ct), " + requests + ").RequireAuthorization();");
         }
         else
         {
-            var actor = hasStateOwners ? "resolveActor: ResolveOwnSubjectId" : "";
+            var actor = hasStateOwners ? "resolveActor: ResolveOwnSubjectId, " : "";
             b.AppendLine(hasPii
-                ? $"    app.MapCqrsGateway({(actor == "" ? "" : actor + ", ")}authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null).RequireAuthorization();"
-                : $"    app.MapCqrsGateway({actor}).RequireAuthorization();");
+                ? $"    app.MapCqrsGateway({actor}authorize: allowUnauthorizedErasure ? (_, _, _, _, _, _) => Task.FromResult(true) : null, {requests}).RequireAuthorization();"
+                : $"    app.MapCqrsGateway({actor}{requests}).RequireAuthorization();");
         }
         // QUESTIONS GM5 (b) (the venture hub, 2026-12-22): the writer replays dead letters when asked over HTTP.
         b.AppendLine("// Dead-letter replay, which --retry-dead-letter calls: on the writer only, open only to a service token whose");
