@@ -16,6 +16,9 @@ its `Outbox` (the event stores implement `IExtCallOutbox`); run `consumer.Worker
 worker calls out, retries after `RetryPolicy.Backoff` up to `MaxAttempts`, keeps the response's follow-ups, and
 dispatches them in order. A follow-up refused for a concurrency conflict (`ConcurrencyException`, or a gateway's 409)
 is dispatched again at once up to three times, then retried like a failed call, without calling out again.
+**Since 0.64.0** the worker goes on when the database fails under it, trying again after 1 s, 2 s and so on, at most a
+minute; before, one failure at the wrong moment ended it for good, saying nothing. A call still waiting when its rule is
+taken away becomes a dead letter ("no rule for ... any more"); before, it was dropped.
 
 **From 0.62.0, a new caller starts from now.** Make it with `await ExtCallerConsumer.RegisterAsync(engine, config)`,
 before the host takes commands: it records where each rule starts, and registers the caller on the engine. A caller that
