@@ -80,6 +80,37 @@ public class ExtCallOutboxTests
         await run;
     }
 
+    private sealed class NeverReads(IExtCallOutbox inner) : IExtCallOutbox
+    {
+        public int Looks;
+        public Task EnqueueAsync(string consumer, Event ev, DateTimeOffset now, CancellationToken ct = default) => inner.EnqueueAsync(consumer, ev, now, ct);
+        public Task<IReadOnlyList<ExtCallOutboxEntry>> DueAsync(string consumer, DateTimeOffset now, int limit, CancellationToken ct = default)
+        { Interlocked.Increment(ref Looks); throw new IOException("database unreachable"); }
+        public Task<DateTimeOffset?> NextDueAsync(string consumer, CancellationToken ct = default) => inner.NextDueAsync(consumer, ct);
+        public Task UpdateAsync(long id, int attempts, DateTimeOffset nextAttemptAt, string? followUps, int dispatched, CancellationToken ct = default) =>
+            inner.UpdateAsync(id, attempts, nextAttemptAt, followUps, dispatched, ct);
+        public Task RemoveAsync(long id, CancellationToken ct = default) => inner.RemoveAsync(id, ct);
+        public Task<IReadOnlyDictionary<string, long>> StartsAsync(string consumer, CancellationToken ct = default) => inner.StartsAsync(consumer, ct);
+        public Task RecordStartsAsync(string consumer, IReadOnlyDictionary<string, long> starts, CancellationToken ct = default) => inner.RecordStartsAsync(consumer, starts, ct);
+    }
+
+    // With a call waiting it looked again at once, for as long as the database was away.
+    [Fact]
+    public async Task A_database_that_stays_away_is_not_asked_without_a_pause()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var outbox = new NeverReads(store);
+        var (consumer, _) = await BuildAsync(store, new FakeDispatcher((_, _) => null), outbox: outbox);
+        await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
+
+        using var stop = new CancellationTokenSource();
+        var run = Task.Run(() => consumer.Worker.RunAsync(stop.Token));
+        await Task.Delay(500);
+        stop.Cancel();
+        await run;
+        Assert.InRange(outbox.Looks, 1, 2);
+    }
+
     [Fact]
     public async Task A_call_whose_rule_was_taken_away_is_kept_as_a_dead_letter()
     {
