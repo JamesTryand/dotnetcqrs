@@ -44,6 +44,33 @@ public class OutboxTests
         await run;
     }
 
+    private sealed class CannotWrite(IOutbox inner) : IOutbox
+    {
+        public bool Full = true;
+        private void Write() { if (Full) throw new IOException("disk full"); }
+        public Task EnqueueAsync(string consumer, string key, string payload, DateTimeOffset due, CancellationToken ct = default) => inner.EnqueueAsync(consumer, key, payload, due, ct);
+        public Task<IReadOnlyList<OutboxEntry>> DueAsync(string consumer, DateTimeOffset now, int limit, CancellationToken ct = default) => inner.DueAsync(consumer, now, limit, ct);
+        public Task<DateTimeOffset?> NextDueAsync(string consumer, CancellationToken ct = default) => inner.NextDueAsync(consumer, ct);
+        public Task RetryAsync(string consumer, string key, int attempts, DateTimeOffset due, CancellationToken ct = default) { Write(); return inner.RetryAsync(consumer, key, attempts, due, ct); }
+        public Task RemoveAsync(string consumer, string key, CancellationToken ct = default) { Write(); return inner.RemoveAsync(consumer, key, ct); }
+    }
+
+    // The work was done and could then not be ticked off, so it was done again at every pass.
+    [Fact]
+    public async Task While_the_store_cannot_be_written_no_work_is_done_and_afterwards_once()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        await ((IOutbox)store).EnqueueAsync("review", "s1", "{}", T0);
+        var (outbox, done) = (new CannotWrite(store), 0);
+        var worker = new OutboxWorker(outbox, "review", (_, _) => { done++; return Task.FromResult(OutboxOutcome.Done); });
+        for (var pass = 0; pass < 3; pass++) await Assert.ThrowsAsync<IOException>(() => worker.ProcessDueAsync());
+        Assert.Equal(0, done);
+        outbox.Full = false;
+        await worker.ProcessDueAsync();
+        await worker.ProcessDueAsync();
+        Assert.Equal(1, done);
+    }
+
     [Fact]
     public async Task Only_a_consumers_entries_that_are_due_come_back_soonest_first()
     {

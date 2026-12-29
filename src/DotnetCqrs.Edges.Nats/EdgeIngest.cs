@@ -34,8 +34,8 @@ public sealed record EdgeRetry(int MaxAttempts = 10, TimeSpan? Backoff = null, T
 /// <see cref="EdgeRetry.Delay"/>, and dead-lettered once <see cref="EdgeRetry.MaxAttempts"/> deliveries are used. Edges
 /// of the message already finished are not sent again (as far as this process remembers);</item>
 /// <item>a dead letter that could not be written: redelivered after <see cref="EdgeRetry.Delay"/>, however often;</item>
-/// <item>an aggregate this system does not have, or a message that is not an edge message: dead-lettered and
-/// acknowledged;</item>
+/// <item>an aggregate this system does not have, a message that is not an edge message, or one that cannot be translated:
+/// dead-lettered and acknowledged;</item>
 /// <item>a newer version of an event this system has edges for than any of them names (its sender was deployed
 /// first): held, offered again after <see cref="EdgeRetry.HoldFor"/>, until a receiver that names the version applies
 /// it; not counted against the retry budget, and only its first delivery logged;</item>
@@ -130,10 +130,12 @@ public sealed class EdgeIngest(
             var written = true;
             EdgeCommand? translated;
             try { translated = edge.Translate(m); }
-            catch (EdgeSequenceMissingException missing)
+            catch (Exception cannot)
             {
-                // a sender too old to carry its stream position: never sent on without it, and never dropped quietly
-                if (await DeadLetterAsync(AsEvent(m), missing.Message, ct)) tries.Finished.Add(edge.Id);
+                // It cannot be translated as it is: a sender too old to carry its stream position, or a message no
+                // framework here writes. Never sent on without what it lacks, never dropped quietly, and never left to end the
+                // reading, which would meet it again and never get to the messages after it.
+                if (await DeadLetterAsync(AsEvent(m), cannot.Message, ct)) tries.Finished.Add(edge.Id);
                 else unwritten = true;
                 continue;
             }

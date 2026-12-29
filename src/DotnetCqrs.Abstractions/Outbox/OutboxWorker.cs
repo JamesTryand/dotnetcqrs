@@ -72,6 +72,9 @@ public sealed class OutboxWorker(IOutbox outbox, string consumer, OutboxHandler 
         var due = await outbox.DueAsync(consumer, _time.GetUtcNow(), Batch, ct).ConfigureAwait(false);
         foreach (var entry in due)
         {
+            // Written before the work is done, unchanged: while the store cannot be written (a full disk) nothing is done,
+            // since it could not be ticked off and would be done again at every pass.
+            await outbox.RetryAsync(consumer, entry.Key, entry.Attempts, entry.Due, ct).ConfigureAwait(false);
             OutboxOutcome outcome;
             try
             {

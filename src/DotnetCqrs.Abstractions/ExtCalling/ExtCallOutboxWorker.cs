@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using DotnetCqrs.Deciders;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.Outbox;
 
@@ -15,7 +16,9 @@ namespace DotnetCqrs.ExtCalling;
 /// calls the outside service again. They are dispatched in order, and the entry records each one done.</item>
 /// <item>A follow-up refused for a concurrency conflict (another write landed on its target stream) is dispatched again
 /// at once, up to three times, since its decider decides afresh against the stream as it now is; still conflicting, it
-/// is an attempt like a failed call. Any other refusal dead-letters the source event, as before.</item>
+/// is an attempt like a failed call, and so is a target that is unreachable, slow, in maintenance or failing. A refusal
+/// dead-letters the source event.</item>
+/// <item>Nothing goes out while the store cannot be written.</item>
 /// <item>An entry whose rule is no longer configured is dead-lettered: the call was owed, and is not made.</item>
 /// </list>
 /// <see cref="RunAsync"/> processes what is due, then waits until it is woken (<see cref="Nudge"/>, called as an entry is
@@ -112,6 +115,9 @@ public sealed class ExtCallOutboxWorker
         var followUpsJson = entry.FollowUps;
         if (followUpsJson is null)
         {
+            // Written before the call is made, unchanged: while the store cannot be written (a full disk) nothing goes
+            // out, since neither the answer nor the attempt could be kept and the call would go out at every pass.
+            await _config.Outbox.UpdateAsync(entry.Id, entry.Attempts, entry.NextAttemptAt, null, 0, ct);
             HttpResponseMessage response;
             try
             {
@@ -169,15 +175,15 @@ public sealed class ExtCallOutboxWorker
                 {
                     // Decided again against the stream as it now is: the conflict says only that another write landed.
                 }
-                catch (Exception ex) when (IsConflict(ex))
+                catch (Exception ex) when (Passing(ex) && !ct.IsCancellationRequested)
                 {
                     await FailedAttemptAsync(entry, followUpsJson, i, $"dispatching {where}: {ex.Message}", ct);
                     return;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    // A refusal by the target decider, or the gateway unreachable: the source event is dead-lettered, as
-                    // before (an earlier follow-up may have been applied, which needs an operator's eye).
+                    // A refusal by the target, or nothing there to take it: the source event is dead-lettered (an
+                    // earlier follow-up may have been applied, which needs an operator's eye).
                     await DeadLetterAsync(entry, $"dispatching {where}: {ex.Message}", ct);
                     return;
                 }
@@ -189,6 +195,15 @@ public sealed class ExtCallOutboxWorker
 
     private static bool IsConflict(Exception ex) =>
         ex is ConcurrencyException or GatewayDispatchException { StatusCode: 409 };
+
+    // A failure another try may not meet: a conflict that lasts, the target unreachable, slow, in maintenance or failing. The
+    // answer is kept, so the try passes it on again without calling out; its command id keeps it from being applied twice.
+    private static bool Passing(Exception ex) => IsConflict(ex) || ex switch
+    {
+        GatewayDispatchException refused => refused.StatusCode is 408 or 425 or 429 or >= 500,
+        UnknownAggregateException => false,
+        _ => !DeciderRegistry.IsRejection(ex),
+    };
 
     private async Task FailedAttemptAsync(ExtCallOutboxEntry entry, string? followUps, int dispatched, string error, CancellationToken ct)
     {

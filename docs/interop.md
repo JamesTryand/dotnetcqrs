@@ -14,11 +14,14 @@ almost entirely **auth**, not protocol.
 **Since after 0.28.0, the call is made outside the engine.** `ExtCallerConsumer` only records the event in
 its `Outbox` (the event stores implement `IExtCallOutbox`); run `consumer.Worker.RunAsync(ct)` beside the engine. The
 worker calls out, retries after `RetryPolicy.Backoff` up to `MaxAttempts`, keeps the response's follow-ups, and
-dispatches them in order. A follow-up refused for a concurrency conflict (`ConcurrencyException`, or a gateway's 409)
+dispatches them in order. A follow-up that meets a concurrency conflict (`ConcurrencyException`, or a gateway's 409)
 is dispatched again at once up to three times, then retried like a failed call, without calling out again.
 **Since 0.64.0** the worker goes on when the database fails under it, trying again after 1 s, 2 s and so on, at most a
 minute; before, one failure at the wrong moment ended it for good, saying nothing. A call still waiting when its rule is
 taken away becomes a dead letter ("no rule for ... any more"); before, it was dropped.
+**Since 0.65.0** a follow-up that meets a passing failure (the target unreachable, slow, in maintenance or failing: 408, 425, 429, 5xx)
+is tried again like a failed call, without calling out again; a refusal still becomes a dead letter at once. And no call goes
+out while the store cannot be written: before, a full disk sent the same call out at every pass.
 
 **From 0.62.0, a new caller starts from now.** Make it with `await ExtCallerConsumer.RegisterAsync(engine, config)`,
 before the host takes commands: it records where each rule starts, and registers the caller on the engine. A caller that

@@ -1,5 +1,6 @@
 using System.Net;
 using DotnetCqrs.Consumers;
+using DotnetCqrs.Deciders;
 using DotnetCqrs.EventStore;
 using DotnetCqrs.ExtCalling;
 
@@ -109,6 +110,73 @@ public class ExtCallOutboxTests
         stop.Cancel();
         await run;
         Assert.InRange(outbox.Looks, 1, 2);
+    }
+
+    private sealed class CannotWrite(IExtCallOutbox inner) : IExtCallOutbox
+    {
+        public bool Full = true;
+        private void Write() { if (Full) throw new IOException("disk full"); }
+        public Task EnqueueAsync(string consumer, Event ev, DateTimeOffset now, CancellationToken ct = default) => inner.EnqueueAsync(consumer, ev, now, ct);
+        public Task<IReadOnlyList<ExtCallOutboxEntry>> DueAsync(string consumer, DateTimeOffset now, int limit, CancellationToken ct = default) => inner.DueAsync(consumer, now, limit, ct);
+        public Task<DateTimeOffset?> NextDueAsync(string consumer, CancellationToken ct = default) => inner.NextDueAsync(consumer, ct);
+        public Task UpdateAsync(long id, int attempts, DateTimeOffset nextAttemptAt, string? followUps, int dispatched, CancellationToken ct = default)
+        { Write(); return inner.UpdateAsync(id, attempts, nextAttemptAt, followUps, dispatched, ct); }
+        public Task RemoveAsync(long id, CancellationToken ct = default) { Write(); return inner.RemoveAsync(id, ct); }
+        public Task<IReadOnlyDictionary<string, long>> StartsAsync(string consumer, CancellationToken ct = default) => inner.StartsAsync(consumer, ct);
+        public Task RecordStartsAsync(string consumer, IReadOnlyDictionary<string, long> starts, CancellationToken ct = default) => inner.RecordStartsAsync(consumer, starts, ct);
+    }
+
+    // The call went out first and could then not be written down, so it went out again at every pass, attempts or no.
+    [Fact]
+    public async Task While_the_store_cannot_be_written_no_call_goes_out_and_afterwards_one_does()
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var outbox = new CannotWrite(store);
+        var dispatcher = new FakeDispatcher((_, _) => null) { Expected = 2 };
+        var (consumer, handler) = await BuildAsync(store, dispatcher, outbox: outbox);
+        await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
+
+        for (var pass = 0; pass < 3; pass++) await Assert.ThrowsAsync<IOException>(() => consumer.Worker.ProcessDueAsync());
+        Assert.Equal(0, handler.CallCount);
+
+        outbox.Full = false;
+        await consumer.Worker.ProcessDueAsync();
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(["a-o1", "b-o1"], dispatcher.Applied);
+        Assert.Empty(await store.ListDeadLettersAsync());
+    }
+
+    // The outside service had answered; one short failure in passing its answer on gave it up, whatever attempts were allowed.
+    [Theory]
+    [InlineData("refused connection", true)]
+    [InlineData("timeout", true)]
+    [InlineData("503", true)]
+    [InlineData("the store fails", true)]
+    [InlineData("400", false)]
+    [InlineData("403", false)]
+    [InlineData("no such aggregate", false)]
+    public async Task An_answer_that_meets_a_passing_failure_is_passed_on_later_without_calling_out_again(string failure, bool passing)
+    {
+        await using var store = await SqliteEventStore.OpenAsync(":memory:");
+        var clock = new ExtCallerTests.ManualClock(new DateTimeOffset(2026, 10, 14, 9, 0, 0, TimeSpan.Zero));
+        var dispatcher = new FakeDispatcher((f, attempt) => f.Id != "b-o1" || attempt > 1 ? null : failure switch
+        {
+            "refused connection" => new HttpRequestException("connection refused"),
+            "timeout" => new TaskCanceledException("the request timed out"),
+            "the store fails" => new IOException("database unreachable"),
+            "no such aggregate" => new UnknownAggregateException("task"),
+            _ => new GatewayDispatchException(int.Parse(failure), "no"),
+        }) { Expected = 2 };
+        var (consumer, handler) = await BuildAsync(store, dispatcher, clock, new RetryPolicy(MaxAttempts: 5, Backoff: TimeSpan.FromMinutes(5)));
+
+        await consumer.ApplyAsync(await PlacedAsync(store), CancellationToken.None);
+        await consumer.Worker.ProcessDueAsync();
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await consumer.Worker.ProcessDueAsync();
+
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(passing ? ["a-o1", "b-o1"] : ["a-o1"], dispatcher.Applied);
+        Assert.Equal(passing ? 0 : 1, (await store.ListDeadLettersAsync()).Count);
     }
 
     [Fact]

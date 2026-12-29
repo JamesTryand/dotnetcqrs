@@ -456,6 +456,71 @@ public class EdgesNatsTests
         Assert.DoesNotContain(log, l => l.Contains("held"));
     }
 
+    // What becomes of a message, case by case: the table pocketcqrs-extensions' carrier is held to
+    // (federation/outcomes_test.go). A case added here is added there. Each runs beside a good message sent after it,
+    // which must be applied whatever became of the first.
+    [SkippableFact]
+    public async Task What_becomes_of_a_message_case_by_case()
+    {
+        Skip.If(Server is null, "DOTNETCQRS_NATS_SERVER is not set");
+        const string good = """{"id":"ev-1","system":"personal-data","event":"contact-captured","version":2,"data":{"contactId":"c-1"}}""";
+        var numbered = In with { Id = "contact-ordered", Derived = new Dictionary<string, string> { ["order"] = global::DotnetCqrs.Edges.Edges.DerivedSequence } };
+        var after = good.Replace("ev-1", "ev-after").Replace("c-1", "c-after").Replace("}}", "},\"sequence\":2}");
+        (string Name, string Message, EdgeIn[] Links, bool Fails, int Sent, int Letters)[] cases =
+        [
+            ("understood", good, [In], false, 1, 0),
+            ("not a message", "not json", [In], false, 0, 1),
+            ("empty", "{}", [In], false, 0, 1),
+            ("null", "null", [In], false, 0, 1),
+            ("with no id", good.Replace("ev-1", ""), [In], false, 0, 1),
+            ("with no data", good.Replace(",\"data\":{\"contactId\":\"c-1\"}", ""), [In], false, 0, 1),
+            ("of an event no link names", good.Replace("contact-captured", "contact-lost"), [In], false, 0, 0),
+            ("of a newer version", good.Replace("\"version\":2", "\"version\":3"), [In], false, 0, 0),
+            ("with no target", good.Replace("\"c-1\"", "null"), [In], false, 0, 0),
+            ("that cannot be translated", good, [numbered], false, 0, 1),
+            ("that cannot be translated, a field given twice", good.Replace("\"contactId\":\"c-1\"", "\"contactId\":\"c-1\",\"contactId\":\"c-1\""), [In], false, 0, 1),
+            ("failing to the end", good, [In], true, 3, 1),
+            ("on two links, one never, one given up", good, [numbered, In], true, 3, 2),
+        ];
+        using var server = new NatsServer();
+        server.Start();
+        await using var nats = new NatsConnection(new NatsOpts { Url = server.Url });
+        var js = new NatsJSContext(nats);
+        var wrong = new List<string>();
+        for (var n = 0; n < cases.Length; n++)
+        {
+            var (name, message, links, fails, sent, letters) = cases[n];
+            var peer = $"peer-{n}";
+            await js.CreateOrUpdateStreamAsync(new StreamConfig(EdgesNats.StreamName(peer), [EdgesNats.SubscribeSubject(peer)]));
+            foreach (var body in new[] { message, after })
+                await js.PublishAsync(EdgesNats.PublishSubject(peer, "contact", "c"), Encoding.UTF8.GetBytes(body));
+            await using var store = await SqliteEventStore.OpenAsync(":memory:");
+            var tried = 0;
+            var registry = new DeciderRegistry(store);
+            registry.Register("lead", new Decider<int>
+            {
+                InitialState = () => 0,
+                Decide = (_, c) =>
+                {
+                    if (c.Payload.Contains("c-after")) return [new NewEvent("LeadStarted", c.Payload)];
+                    Interlocked.Increment(ref tried);
+                    return fails ? throw new DoesNotExistException("lead does not exist") : [new NewEvent("LeadStarted", c.Payload)];
+                },
+                Evolve = (s, _) => s + 1,
+            });
+            using var stop = new CancellationTokenSource();
+            var run = new EdgeIngest(js, peer, links, registry, store, new EdgeRetry(MaxAttempts: 3, Backoff: TimeSpan.FromMilliseconds(100))).RunAsync(stop.Token);
+            for (var i = 0; i < 50 && ((await store.LoadStreamAsync("lead", "c-after")).Count == 0 || (await store.ListDeadLettersAsync()).Count < letters || tried < sent); i++)
+                await Task.Delay(100);
+            await Task.Delay(400); // and nothing more comes of it
+            stop.Cancel();
+            await run;
+            var got = (Sent: tried, Letters: (await store.ListDeadLettersAsync()).Count, After: (await store.LoadStreamAsync("lead", "c-after")).Count > 0);
+            if (got != (sent, letters, true)) wrong.Add($"{name}: {got}, not {(sent, letters, true)}");
+        }
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
     // Coordinating document 0.4.0: an edge may derive a command field from the sender's position in its stream. A
     // message without one (a sender older than 0.4.0) is never sent without it and never dropped: it is kept as a dead
     // letter, as pocketcqrs-extensions' federation keeps it.
