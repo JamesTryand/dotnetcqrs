@@ -95,8 +95,7 @@ public sealed class GatewayDispatchException(int statusCode, string body)
 /// target threads them into the applied event's metadata so a reaction chain stays
 /// intact across the hop. The <c>actor</c> does not cross — see
 /// <see cref="FollowUpDispatch.Actor"/>. A deterministic <c>Idempotency-Key</c> is also
-/// sent, for a pocketcqrs target's Idempotency store and for forward-compat;
-/// dotnetcqrs's own gateway ignores it for now.</para>
+/// sent, so a repeat is answered as the first was, by either framework's gateway.</para>
 /// </summary>
 public sealed class GatewayFollowUpDispatcher : IFollowUpDispatcher
 {

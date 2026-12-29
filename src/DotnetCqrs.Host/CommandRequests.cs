@@ -4,8 +4,9 @@ using System.Text.Json;
 namespace DotnetCqrs.Host;
 
 /// <summary>
-/// What a request from outside must carry, for each command, as its document says: every field it does not call
-/// optional, and, in its id field, the id it is sent to. <see cref="CqrsGatewayEndpoints.MapCqrsGateway"/>'s
+/// What a request from outside must carry, for each command, as its document says: every field it neither calls
+/// optional nor shows accepted without, and, in its id field, the id it is sent to.
+/// <see cref="CqrsGatewayEndpoints.MapCqrsGateway"/>'s
 /// <c>requests</c> refuses any other (400) before it is decided, so no event is recorded with a hole in it, or naming
 /// somebody else's stream. <c>generate --host</c> writes the table (<c>Generated.CommandRequests</c>) and hands it over.
 ///

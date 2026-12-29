@@ -53,7 +53,8 @@ public sealed class Command
     /// none.</summary>
     public string? IdField { get; init; }
 
-    /// <summary>The fields (sanitized) the document does not call optional: a request from outside must carry each.</summary>
+    /// <summary>The fields (sanitized) the document neither calls optional nor shows accepted without: a request from
+    /// outside must carry each.</summary>
     public IReadOnlyList<string> Needs { get; init; } = [];
 
     /// <summary>May only succeed on a fresh stream — the "create" of the aggregate;

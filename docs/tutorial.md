@@ -498,7 +498,9 @@ so a caller written for pocketcqrs works against dotnetcqrs unchanged.
   - `already-exists`: a create sent to a stream that exists, which is final.
 
   A caller decides on `reason`, never on the words. A body that is not one JSON object is a
-  `400` too (an empty body means `{}`), as is an `Idempotency-Key` over 200 characters.
+  `400` too (an empty body means `{}`), as is an `Idempotency-Key` over 200 characters. So
+  is, where the gateway is given `requests:` (the generated host's is), a request without a field
+  the document needs, or naming another id than the one in the address.
 - **`401` and `403`:** the caller (above).
 - **`404`:** an unknown aggregate.
 - **`409`:** the command lost a race for the stream and nothing was applied; send it again.

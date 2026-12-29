@@ -15,7 +15,7 @@ public static class CommandRequestsGenerator
         b.AppendLine("namespace Generated;");
         b.AppendLine();
         b.AppendLine("/// <summary>What a request for each command must carry, as the document says: the field holding the id it is");
-        b.AppendLine("/// sent to, and every field not marked optional. The gateway refuses any other (400).</summary>");
+        b.AppendLine("/// sent to, and every field neither marked optional nor shown accepted without. The gateway refuses any other (400).</summary>");
         b.AppendLine("public static class CommandRequests");
         b.AppendLine("{");
         b.AppendLine("    public static readonly DotnetCqrs.Host.CommandRequests All = new()");

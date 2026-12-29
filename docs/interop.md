@@ -51,7 +51,8 @@ Checked directly, not assumed:
   out of `400`: `503` when a dependency the command needs is unavailable -- the event
   store, the key service, a timeout, or a read-only node with no forwarding -- and `500`
   for any other failure around the decision (a wiring fault or bug in the host). `400`
-  means "the decider refused": since 0.50.0 a generated decider declares `TypedRejections`
+  means "the decider refused", or a request that cannot be decided (malformed, without a field its command needs, naming
+  another id): since 0.50.0 a generated decider declares `TypedRejections`
   and refuses only with a `CommandRejectedException` (or a type derived from it), so a bug
   inside its `Decide` is a `500`, not a refusal; a hand-written decider without it is still
   read by where the exception came from (anything its `Decide` throws is a refusal) until
