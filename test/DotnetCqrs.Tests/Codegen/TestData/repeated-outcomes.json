@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
-  "eventModelingSchemaVersion": "3.15.0",
+  "eventModelingSchemaVersion": "6.10.0",
   "id": "repeated-outcomes-example",
   "name": "Repeated Outcomes Example",
   "description": "Repeated events in an outcome (3.13.0): closing a grant round records the closing and one award per recipient, in one decision. Each award is its own event, so each recipient's award is encrypted under their own key. How many awards, and how much each, is worked out by hand from the round's own state. Each award is a row of its own in the awards read model, keyed by the award's id rather than the grant round's stream (3.14.0 rowKeyField).",
@@ -125,7 +125,8 @@
           "pii": true,
           "piiSubject": "recipientId"
         }
-      ]
+      ],
+      "rowsSharedBecause": "An award belongs to one round for good: no other round can carry its id."
     }
   },
   "screens": {

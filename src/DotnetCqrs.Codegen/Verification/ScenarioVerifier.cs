@@ -261,7 +261,7 @@ public static class ScenarioVerifier
             deciderTypeName, aggregate, streamId, own,
             generatedName, payload?.GetRawText() ?? "{}", expectedEventTypes,
             scenario is ErrorScenario error ? error.Then.Error.Message : null,
-            scenario is StateChangeScenario values ? values.Then.Events.Select(e => e.Data?.GetRawText()).ToList() : null,
+            scenario is StateChangeScenario values ? values.Then.Events.Select(e => ScenarioValueMatch.Said(e.Data, e.Unset)).ToList() : null,
             when.Actor, when.At,
             handOutcomes?.GetValueOrDefault((aggregate, generatedName)),
             authorizationReadModels.Count == 0 ? null : authorizationReadModels,
@@ -402,7 +402,7 @@ public static class ScenarioVerifier
                 index.EventAggregate.GetValueOrDefault(g.EventId, domain.Aggregate), GivenStream(document, g, idFieldName, sharedDefault),
                 index.EventType.GetValueOrDefault(g.EventId, g.EventId), g.Data?.GetRawText() ?? "{}")).ToList(),
             scenario.Then.Commands.Select(c => new SentCommandInput(
-                reactor.Aggregate, reactor.Command, StringField(c.Data, slice.TargetIdField ?? ""), c.Data?.GetRawText())).ToList()));
+                reactor.Aggregate, reactor.Command, StringField(c.Data, slice.TargetIdField ?? ""), ScenarioValueMatch.Said(c.Data, c.Unset))).ToList()));
     }
 
     private static readonly IReadOnlyDictionary<string, string> EmptyPiiFields = new Dictionary<string, string>();

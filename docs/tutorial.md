@@ -771,6 +771,10 @@ What a command scenario's events carry is compared too (0.56.0): each field a
 compared, so a scenario stating data the code never writes fails ("OrderPlaced:
 orderId expected "order-1", got nothing"). Before 0.56.0 only a host's own
 deciders were compared so; the generated code was checked by event type alone.
+To say which of the two, name the field in `unset` beside `data` (schema 6.10.0,
+dotnetcqrs 0.70.0): `"unset": {"left": "cleared"}` when the event names it as
+`null`, `"leftOut"` when it does not mention it. The same goes on a command an
+automation sends.
 A view scenario's given events go on their own streams, the value of their
 aggregate's id field (0.56.0), so a read model keyed by stream that needs a
 `rowKeyField` fails its scenarios; before, each event's stream was the read
@@ -783,6 +787,13 @@ hold the key: the values joined by `:` in the order listed (`%` written `%25`,
 `:` written `%3A`). No event may carry a field of that name, each part must be
 required plain text, and the read model may have no `count`, `sum` or `groupBy`,
 which find a row by one field.
+
+Rows named by something that leaves out the id of the event's own stream are
+shared: a second record carrying the same value writes over the first one's
+row. The read model says why that is right in `rowsSharedBecause` (schema
+6.10.0, dotnetcqrs 0.70.0). The generator refuses a document of 6.10.0 or later
+that says nothing, and warns for an earlier one. It refuses a reason nothing
+needs, too.
 
 A read model whose table has rows can't change its key: the host refuses to
 start, naming both keys, and touches nothing. Give it a new name, and it is

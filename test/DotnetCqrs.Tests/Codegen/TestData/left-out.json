@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
-  "eventModelingSchemaVersion": "6.9.0",
+  "eventModelingSchemaVersion": "6.10.0",
   "id": "stock",
   "name": "Stock",
-  "description": "6.9.0: what an event leaves out. A field an event does not name stays as it was, in the state and in a list (left-out-stays, left-out-stays-listed). A field an event names as null is cleared (null-clears), and a command clears one by naming it as null.",
+  "description": "6.9.0: what an event leaves out. A field an event does not name stays as it was, in the state and in a list (left-out-stays, left-out-stays-listed). A field an event names as null is cleared (null-clears), and a command clears one by naming it as null. 6.10.0: a scenario says which of the two an event does (moved, count-cleared).",
   "swimlanes": [
     {
       "id": "store",
@@ -275,8 +275,47 @@
                 "eventId": "item-changed",
                 "data": {
                   "itemId": "i1",
-                  "shelf": "B",
-                  "left": null
+                  "shelf": "B"
+                },
+                "unset": {
+                  "left": "leftOut"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "count-cleared",
+          "name": "The count cleared: the event says so",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "item-listed",
+              "data": {
+                "itemId": "i1",
+                "left": 3,
+                "shelf": "A"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "change-item",
+            "data": {
+              "itemId": "i1",
+              "left": null
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "item-changed",
+                "data": {
+                  "itemId": "i1"
+                },
+                "unset": {
+                  "left": "cleared",
+                  "shelf": "leftOut"
                 }
               }
             ]

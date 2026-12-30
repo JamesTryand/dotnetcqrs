@@ -67,6 +67,8 @@ public sealed record ReadModelDef(
     IReadOnlyList<string>? RemovedByEventIds = null,
     // Schema 6.7.0: one field, or several that name the row together.
     [property: JsonConverter(typeof(FieldOrFieldsConverter))] IReadOnlyList<string>? RowKeyField = null,
+    // Schema 6.10.0: why RowKeyField leaves out the id of the stream an event is on, so that two streams may write one row.
+    string? RowsSharedBecause = null,
     ReadModelRowsPerListItemDef? RowsPerListItem = null,
     string? Projection = null,
     bool? Public = null);

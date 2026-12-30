@@ -32,7 +32,7 @@ public sealed partial class DocumentMapper
                     $"recorded under \"{own}\": its row is kept under \"{own}\", and the next such event there takes it over. If each " +
                     $"\"{key}\" is to have its own row, name it by both: \"rowKeyField\": [\"{own}\",\"{key}\"], and mark a new field of the " +
                     $"read model's own with idAttribute to hold the key. Name it by \"{key}\" alone only if no two streams can carry the " +
-                    "same one: otherwise one takes over the other's row");
+                    "same one (say so in rowsSharedBecause): otherwise one takes over the other's row");
         }
     }
 

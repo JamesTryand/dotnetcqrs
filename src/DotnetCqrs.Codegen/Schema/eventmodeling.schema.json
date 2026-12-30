@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.9.0"
+      "default": "6.10.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -660,6 +660,7 @@
     },
 
     "readModel": {
+      "dependentRequired": { "rowsSharedBecause": ["rowKeyField"] },
       "type": "object",
       "required": ["name"],
       "properties": {
@@ -696,6 +697,11 @@
             { "type": "string", "minLength": 1 },
             { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 2, "uniqueItems": true }
           ]
+        },
+        "rowsSharedBecause": {
+          "description": "6.10.0: why rows are named by something that leaves out the id of the record an event is on, so that two records may write one row: an entry carried into the next year, or an id only one record can ever carry. Without that id in rowKeyField, a second record carrying the same value writes over the first one's row. JSON Schema can't see it, so a generator refuses such a read model, in a document of 6.10.0 or later, unless this says why; and refuses this where every event's own id is in rowKeyField. An earlier document gets a warning.",
+          "type": "string",
+          "minLength": 1
         },
         "fields": {
           "type": "array",
@@ -930,6 +936,25 @@
       "additionalProperties": false
     },
 
+    "unset": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "6.10.0: in a scenario's then, how a field has no value: cleared, the event or command names it as null; or leftOut, it does not mention it, which changes nothing (6.9.0). A null in data still means either. Each key is a field of the event or command: a generator refuses any other, as a misspelt one would always be left out.",
+      "additionalProperties": { "enum": ["cleared", "leftOut"] }
+    },
+
+    "eventSaid": {
+      "type": "object",
+      "required": ["eventId"],
+      "properties": {
+        "eventId": { "$ref": "#/$defs/id" },
+        "stream": { "type": "string", "minLength": 1 },
+        "data": { "type": "object", "description": "As an eventRef's data in a then." },
+        "unset": { "$ref": "#/$defs/unset" }
+      },
+      "additionalProperties": false
+    },
+
     "commandRef": {
       "type": "object",
       "required": ["commandId"],
@@ -976,7 +1001,7 @@
         "events": {
           "description": "The events the command records, in order. Since 6.2.0 the list may be empty: the command is accepted and records nothing (the scenario of an outcome whose eventIds is empty). It is an assertion, not an absence: a check passes only when the command is accepted and records exactly no events, so a forgotten event or a refusal fails it. A refusal is an error scenario.",
           "type": "array",
-          "items": { "$ref": "#/$defs/eventRef" }
+          "items": { "$ref": "#/$defs/eventSaid" }
         }
       },
       "additionalProperties": false
@@ -1011,7 +1036,8 @@
             "required": ["commandId"],
             "properties": {
               "commandId": { "$ref": "#/$defs/id" },
-              "data": { "type": "object" }
+              "data": { "type": "object" },
+              "unset": { "$ref": "#/$defs/unset" }
             },
             "additionalProperties": false
           }

@@ -91,6 +91,7 @@ public class RowKeyFieldTests
     {
         var node = JsonNode.Parse(Example)!;
         node["readModels"]!["awards"]!.AsObject().Remove("rowKeyField");
+        node["readModels"]!["awards"]!.AsObject().Remove("rowsSharedBecause");
 
         var (success, output) = await RunAsync(node);
 

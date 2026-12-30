@@ -220,6 +220,33 @@ public static class ScenarioValueMatch
         }
     }
 
+    // What a then says of its fields without a value (schema 6.10.0) travels with its data, under a name no field can have.
+    internal const string UnsetKey = "$unset";
+
+    /// <summary>What a scenario's <c>then</c> says of one event or command, for <see cref="Mismatch"/>: null when it says nothing.</summary>
+    public static string? Said(JsonElement? data, IReadOnlyDictionary<string, string>? unset)
+    {
+        if (unset is not { Count: > 0 }) return data?.GetRawText();
+        var said = data is { ValueKind: JsonValueKind.Object } d ? JsonNode.Parse(d.GetRawText())!.AsObject() : new JsonObject();
+        var how = new JsonObject();
+        foreach (var (field, value) in unset) how[Domain.Names.SanitizeName(field)] = value; // as it is generated
+        said[UnsetKey] = how;
+        return said.ToJsonString();
+    }
+
+    private static string? UnsetMismatch(JsonObject unset, JsonObject actual)
+    {
+        foreach (var (field, how) in unset)
+        {
+            var present = actual.TryGetPropertyValue(field, out var value);
+            var want = how!.GetValue<string>();
+            if (value is not null) return $"{field} expected {want}, got {value.ToJsonString()}";
+            var got = present ? "cleared" : "leftOut";
+            if (got != want) return $"{field} expected {want}, got {got}";
+        }
+        return null;
+    }
+
     public static string? Mismatch(JsonNode? expected, JsonNode? actual, string path)
     {
         switch (expected)
@@ -229,7 +256,11 @@ public static class ScenarioValueMatch
             case JsonObject expectedObject:
                 if (actual is not JsonObject actualObject) return $"{Where(path)} expected an object, got {Show(actual)}";
                 foreach (var (key, value) in expectedObject)
-                    if (Mismatch(value, actualObject.TryGetPropertyValue(key, out var field) ? field : null, path.Length == 0 ? key : $"{path}.{key}") is { } m)
+                    if (path.Length == 0 && key == UnsetKey)
+                    {
+                        if (UnsetMismatch(value!.AsObject(), actualObject) is { } u) return u;
+                    }
+                    else if (Mismatch(value, actualObject.TryGetPropertyValue(key, out var field) ? field : null, path.Length == 0 ? key : $"{path}.{key}") is { } m)
                         return m;
                 return null;
             case JsonArray expectedArray:

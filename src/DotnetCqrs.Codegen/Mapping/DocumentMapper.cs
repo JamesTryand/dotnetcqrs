@@ -31,8 +31,7 @@ public sealed partial class DocumentMapper
     private readonly MappingReport _report;
     private readonly Dictionary<string, Domain.Domain> _byAggregate = [];
 
-    // Remembers where each event id landed, so a read model or a reactor can find the
-    // aggregate that owns its events.
+    // Remembers where each event id landed, so a read model can find the aggregate that owns its events.
     private readonly Dictionary<string, string> _eventAggregate = [];
 
     // Which aggregate's stream each event belongs to, resolved statically from every
@@ -235,6 +234,8 @@ public sealed partial class DocumentMapper
                             $"triggers ({string.Join(", ", s.TriggerEventIds)})");
                     foreach (var c in a.Then.Commands.Where(c => c.CommandId != s.CommandId))
                         _report.Error($"scenario \"{a.Id}\" expects command \"{c.CommandId}\", but the automation sends \"{s.CommandId}\"");
+                    foreach (var c in a.Then.Commands)
+                        CheckUnset(a.Id, "command", c.CommandId, c.Data, c.Unset, _document.Commands?.GetValueOrDefault(c.CommandId)?.Fields);
                 }
                 break;
         }
@@ -257,6 +258,8 @@ public sealed partial class DocumentMapper
                 foreach (var e in s.Then.Events)
                     if (!EventExists(e.EventId))
                         _report.Error($"scenario \"{s.Id}\" expects event \"{e.EventId}\", which does not exist");
+                    else
+                        CheckUnset(s.Id, "event", e.EventId, e.Data, e.Unset, _document.Events![e.EventId].Fields);
                 break;
             case ErrorScenario s:
                 if (!CommandExists(s.When.CommandId))
@@ -267,6 +270,19 @@ public sealed partial class DocumentMapper
                     _report.Error($"scenario \"{s.Id}\" queries read model \"{s.When.ReadModelId}\", which does not exist");
                 break;
         }
+    }
+
+    /// <summary>Schema 6.10.0: a scenario says how a field of the event or command has no value. A misspelt one would always
+    /// be left out, so it is refused.</summary>
+    private void CheckUnset(string scenarioId, string kind, string id, JsonElement? data, IReadOnlyDictionary<string, string>? unset,
+        IReadOnlyList<Model.Field>? fields)
+    {
+        // the name unset travels under to the harness: written in data, it would be taken for the real thing
+        if (data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty(Verification.ScenarioValueMatch.UnsetKey, out _))
+            _report.Error($"scenario \"{scenarioId}\" names \"{Verification.ScenarioValueMatch.UnsetKey}\" in the data of {kind} \"{id}\", which has no such field");
+        foreach (var (field, how) in unset ?? new Dictionary<string, string>())
+            if ((fields ?? []).All(f => f.Name != field))
+                _report.Error($"scenario \"{scenarioId}\" says \"{field}\" is {how} on {kind} \"{id}\", which has no such field");
     }
 
     // ---- slice mapping ----
@@ -353,8 +369,13 @@ public sealed partial class DocumentMapper
 
         void Assign(string aggregate, IReadOnlyList<string> eventIds)
         {
+            // recorded by the commands of several aggregates: the one its tag names, else the first by name, never the one drawn last
             foreach (var id in eventIds)
-                owners[id] = aggregate;
+            {
+                var tag = _document.Events?.GetValueOrDefault(id)?.Aggregate is { Length: > 0 } t ? Names.LowerFirst(Names.SanitizeName(t)) : null;
+                if (!owners.TryGetValue(id, out var was) || aggregate == tag || (was != tag && string.CompareOrdinal(aggregate, was) < 0))
+                    owners[id] = aggregate;
+            }
         }
 
         foreach (var slice in _document.Slices.OfType<StateChangeSlice>())
@@ -442,7 +463,7 @@ public sealed partial class DocumentMapper
         var source = aggregate;
         foreach (var id in slice.TriggerEventIds)
         {
-            if (_eventAggregate.TryGetValue(id, out var owner))
+            if (_eventOwners.TryGetValue(id, out var owner)) // whole before any slice is mapped: the trigger's own slice may be drawn later
             {
                 source = owner;
                 break;
@@ -1320,7 +1341,8 @@ public sealed partial class DocumentMapper
             {
                 if (seenEventIds.Add(eventId)) onEventIds.Add(eventId);
                 if (seed) seedEventIds.Add(eventId);
-                if (_eventAggregate.TryGetValue(eventId, out var owner))
+                // the same however the slices are drawn
+                if (_eventOwners.TryGetValue(eventId, out var owner) || _eventAggregate.TryGetValue(eventId, out owner))
                     owners.Add(owner);
             }
 
@@ -1625,10 +1647,37 @@ public sealed partial class DocumentMapper
                 _report.Error($"{owner}: rowKeyField \"{name}\" on event \"{eventId}\" must be plain text, as a row key is");
         }
         if (rm.RowKeyField!.Count > 1) CheckJoinedRowKey(owner, rm, ids);
+        CheckSharedRows(owner, rm, ids);
         if (Generation.GenerationSupport.IndexedMatchFilters(readModel).Any() || Generation.GenerationSupport.HashedMatchFilters(readModel).Any())
             _report.Error($"{owner} declares rowKeyField and a search-indexed pii match filter -- the search and hashed indexes key " +
                 "their entries by stream, so this is refused rather than left to disagree");
     }
+
+    /// <summary>Schema 6.10.0: a row named without the id of the stream an event is on can be written by two streams, so
+    /// the document says why. One written before 6.10.0 was never asked, and is only warned.</summary>
+    private void CheckSharedRows(string owner, ReadModelDef rm, IReadOnlyList<string> eventIds)
+    {
+        var events = eventIds.Select(id => (Id: id, Own: TryGetEvent(id, out var ev) ? IdField(ev.Fields) : null)).ToList();
+        var shared = events
+            .Where(e => e.Own is not null && !rm.RowKeyField!.Contains(e.Own))
+            .Select(e => $"{e.Id} (recorded under \"{e.Own}\")").ToList();
+        if (shared.Count > 0 && string.IsNullOrEmpty(rm.RowsSharedBecause))
+        {
+            var problem = $"{owner} names its rows by {string.Join(" and ", rm.RowKeyField!.Select(f => $"\"{f}\""))}, which leaves out the id " +
+                $"of the record behind {string.Join(", ", shared)}: a second record carrying the same value writes over the first one's " +
+                "row. Add that id to rowKeyField, or, if one row is meant for both, or no two can carry the same value, say why in rowsSharedBecause";
+            if (WrittenFor(6, 10)) _report.Error(problem);
+            else _report.Warn(problem);
+        }
+        else if (shared.Count == 0 && events.All(e => e.Own is not null) && !string.IsNullOrEmpty(rm.RowsSharedBecause))
+            _report.Error($"{owner} says why its rows are shared, but rowKeyField holds the id of every event's own record, so none is: " +
+                "take rowsSharedBecause out");
+    }
+
+    /// <summary>The document says it was written for this schema version or a later one. One that says nothing readable was not.</summary>
+    private bool WrittenFor(int major, int minor) =>
+        _document.EventModelingSchemaVersion?.Split('.') is [var a, var b, ..] && long.TryParse(a, out var x) && long.TryParse(b, out var y)
+        && (x > major || (x == major && y >= minor));
 
     /// <summary>Schema 6.7.0: the joined key of several fields is made by the read model, so it needs a field of its own to
     /// hold it, and nothing that finds a row by one field of an event can find it.</summary>

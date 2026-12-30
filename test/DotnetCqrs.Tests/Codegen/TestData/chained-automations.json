@@ -1,0 +1,287 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.10.0",
+  "id": "chained-automations",
+  "name": "Chained automations",
+  "description": "One automation starts from what another records, and is drawn before it. The order of the slices changes nothing: each automation still begins a new record of its own kind.",
+  "swimlanes": [
+    {
+      "id": "shop",
+      "name": "Shop",
+      "kind": "team"
+    }
+  ],
+  "chapters": {
+    "main": {
+      "name": "Main",
+      "description": "An order is placed, its goods are set aside, and they are sent."
+    }
+  },
+  "events": {
+    "order-placed": {
+      "name": "Order Placed",
+      "swimlaneId": "shop",
+      "aggregate": "order",
+      "fields": [
+        {
+          "name": "orderId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reservationId",
+          "type": "string"
+        },
+        {
+          "name": "dispatchId",
+          "type": "string"
+        }
+      ]
+    },
+    "goods-set-aside": {
+      "name": "Goods Set Aside",
+      "swimlaneId": "shop",
+      "aggregate": "reservation",
+      "fields": [
+        {
+          "name": "reservationId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "dispatchId",
+          "type": "string"
+        }
+      ]
+    },
+    "dispatch-asked": {
+      "name": "Dispatch Asked",
+      "swimlaneId": "shop",
+      "aggregate": "dispatch",
+      "fields": [
+        {
+          "name": "dispatchId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ]
+    }
+  },
+  "commands": {
+    "place-order": {
+      "name": "Place Order",
+      "aggregate": "order",
+      "reason": "Someone buys.",
+      "fields": [
+        {
+          "name": "orderId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "reservationId",
+          "type": "string"
+        },
+        {
+          "name": "dispatchId",
+          "type": "string"
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "set-goods-aside": {
+      "name": "Set Goods Aside",
+      "aggregate": "reservation",
+      "reason": "An order needs its goods.",
+      "fields": [
+        {
+          "name": "reservationId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "dispatchId",
+          "type": "string"
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "ask-dispatch": {
+      "name": "Ask Dispatch",
+      "aggregate": "dispatch",
+      "reason": "Goods set aside are to be sent.",
+      "fields": [
+        {
+          "name": "dispatchId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    }
+  },
+  "automations": {
+    "dispatcher": {
+      "name": "Dispatcher"
+    },
+    "reserver": {
+      "name": "Reserver"
+    }
+  },
+  "screens": {
+    "shop": {
+      "name": "Shop"
+    }
+  },
+  "slices": [
+    {
+      "id": "ask-dispatch-slice",
+      "name": "Ask for the dispatch",
+      "pattern": "automation",
+      "swimlaneId": "shop",
+      "chapterId": "main",
+      "status": "planned",
+      "automationId": "dispatcher",
+      "triggerEventIds": [
+        "goods-set-aside"
+      ],
+      "targetIdField": "dispatchId",
+      "commandId": "ask-dispatch",
+      "resultEventIds": [
+        "dispatch-asked"
+      ],
+      "scenarios": [
+        {
+          "id": "ask-dispatch-slice-begins",
+          "name": "Ask for the dispatch: it begins a new record",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "goods-set-aside",
+              "data": {
+                "reservationId": "r1",
+                "dispatchId": "d1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "ask-dispatch",
+            "data": {
+              "dispatchId": "d1"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "dispatch-asked",
+                "data": {
+                  "dispatchId": "d1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "set-aside-slice",
+      "name": "Set the goods aside",
+      "pattern": "automation",
+      "swimlaneId": "shop",
+      "chapterId": "main",
+      "status": "planned",
+      "automationId": "reserver",
+      "triggerEventIds": [
+        "order-placed"
+      ],
+      "targetIdField": "reservationId",
+      "commandId": "set-goods-aside",
+      "resultEventIds": [
+        "goods-set-aside"
+      ],
+      "scenarios": [
+        {
+          "id": "set-aside-slice-begins",
+          "name": "Set the goods aside: it begins a new record",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "order-placed",
+              "data": {
+                "orderId": "o1",
+                "reservationId": "r1",
+                "dispatchId": "d1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "set-goods-aside",
+            "data": {
+              "reservationId": "r1",
+              "dispatchId": "d1"
+            }
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "goods-set-aside",
+                "data": {
+                  "reservationId": "r1",
+                  "dispatchId": "d1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "place-order-slice",
+      "name": "Place Order",
+      "pattern": "stateChange",
+      "swimlaneId": "shop",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "shop",
+      "commandId": "place-order",
+      "eventIds": [
+        "order-placed"
+      ],
+      "scenarios": [
+        {
+          "id": "placed",
+          "name": "An order placed",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "place-order",
+            "data": {
+              "orderId": "o1",
+              "reservationId": "r1",
+              "dispatchId": "d1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "order-placed",
+                "data": {
+                  "orderId": "o1",
+                  "reservationId": "r1",
+                  "dispatchId": "d1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

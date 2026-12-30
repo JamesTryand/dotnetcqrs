@@ -20,7 +20,7 @@ public class LeftOutTests
         var doc = DocumentLoader.Parse(Example);
         var results = await ScenarioVerifier.VerifyAsync(doc, DocumentMapper.Map(doc));
 
-        Assert.Equal(5, results.Count);
+        Assert.Equal(6, results.Count);
         Assert.All(results, r => Assert.True(r.Passed && !r.ByHand, $"{r.ScenarioId}: {r.Detail}"));
     }
 
