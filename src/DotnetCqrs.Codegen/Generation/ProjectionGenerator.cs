@@ -117,6 +117,8 @@ internal static class ProjectionGenerator
         b.AppendLine("            )");
         b.AppendLine("            \"\"\";");
         b.AppendLine("        await command.ExecuteNonQueryAsync(ct);");
+        b.AppendLine("        // a table made with another key: refused if it has rows, made again if not");
+        b.AppendLine($"        if (!await store.KeepsKeyAsync(\"{readModel.Collection}\", \"{keyColumn}\", ct)) await command.ExecuteNonQueryAsync(ct);");
         if (hasRollups)
         {
             b.AppendLine($"        foreach (var sql in new[] {{ \"CREATE TABLE IF NOT EXISTS {contributions} (event_id TEXT NOT NULL, column_name TEXT NOT NULL, row_key TEXT NOT NULL, group_key TEXT, amount TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY (event_id, column_name))\",");
@@ -547,6 +549,8 @@ internal static class ProjectionGenerator
         b.AppendLine("                )");
         b.AppendLine("                \"\"\";");
         b.AppendLine("            await command.ExecuteNonQueryAsync(ct);");
+        b.AppendLine("            // a table made with another key: refused if it has rows, made again if not");
+        b.AppendLine($"            if (!await store.KeepsKeyAsync(\"{rows}\", \"{keyColumn}\", ct)) await command.ExecuteNonQueryAsync(ct);");
         b.AppendLine("        }");
         b.AppendLine("        await using (var command = store.Connection.CreateCommand())");
         b.AppendLine("        {");

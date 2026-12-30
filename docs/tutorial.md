@@ -768,6 +768,10 @@ hold the key: the values joined by `:` in the order listed (`%` written `%25`,
 required plain text, and the read model may have no `count`, `sum` or `groupBy`,
 which find a row by one field.
 
+A read model whose table has rows can't change its key: the host refuses to
+start, naming both keys, and touches nothing. Give it a new name, and it is
+filled from the events. A table with no rows is made again with the new key.
+
 Scenarios state personal data in plaintext. The verifier encrypts it on the
 way in and reveals it on the way out, using `InMemoryKmsClient`, so a view
 scenario is compared with what a caller would actually see. No facade is
