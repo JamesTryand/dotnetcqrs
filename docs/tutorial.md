@@ -225,7 +225,13 @@ command's `carrier` there under the event's own name for it. The generated
 decider copies it; the mapper refuses a copy of a field that does not exist,
 of another type than the event field (a `number` is not a `decimal`), or of
 personal data at either end. A state field no event has set copies as null.
-Copies only: anything computed is still yours.
+
+It can also count (schema 6.8.0): `{"state": "left", "plus": 1}` puts one more
+than the aggregate's `left` on the event, and `"minus": 1` one fewer, by any
+whole amount written in the document. There a state field no event has set
+counts as 0, while a condition still reads it as unset. Nothing stops at 0: a
+rule that may not go below it refuses first. Both fields are `integer` or
+`long`. Anything else computed is still yours.
 
 The same caveat applies to generated projections — a read-model column
 only gets populated if some event literally carries that JSON key. See

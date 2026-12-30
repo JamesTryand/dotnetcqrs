@@ -850,8 +850,17 @@ public sealed partial class DocumentMapper
                         var fromCommand = value.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
                         if (field.Pii)
                             _report.Error($"{where}: set copies into pii field \"{fieldName}\" of event \"{eventId}\"; a model never holds personal data");
+                        else if (state is not null && value.EnumerateObject().Count() == 2
+                            && (value.TryGetProperty("plus", out var amount) || value.TryGetProperty("minus", out amount)))
+                        {
+                            // schema 6.8.0: counted, by a whole amount of at least 1
+                            if (amount.ValueKind != JsonValueKind.Number || !amount.TryGetInt64(out var by) || by < 1)
+                                _report.Error($"{where}: set gives field \"{fieldName}\" of event \"{eventId}\" {value.GetRawText()}; a count is of a whole amount of at least 1");
+                            else
+                                fields[name] = new Domain.SetCopy(Domain.RefusalSide.State, Names.SanitizeName(state), value.TryGetProperty("minus", out _) ? -by : by);
+                        }
                         else if ((state is null) == (fromCommand is null) || value.EnumerateObject().Count() != 1)
-                            _report.Error($"{where}: set gives field \"{fieldName}\" of event \"{eventId}\" {value.GetRawText()}; a copy names exactly one of state and command");
+                            _report.Error($"{where}: set gives field \"{fieldName}\" of event \"{eventId}\" {value.GetRawText()}; a copy names exactly one of state and command, and only a state's number is counted, by plus or minus");
                         else
                             fields[name] = state is not null
                                 ? new Domain.SetCopy(Domain.RefusalSide.State, Names.SanitizeName(state))
@@ -929,6 +938,26 @@ public sealed partial class DocumentMapper
         JsonValueKind.False => new Domain.RefusalOperand(false),
         _ => new Domain.RefusalOperand(null),
     };
+
+    /// <summary>Schema 6.8.0: a count is of whole numbers, so the event's field and the state's, on every event of the
+    /// aggregate that carries it, are <c>integer</c> or <c>long</c>. A domain's field is folded to one kind of number,
+    /// so the document's own type is read. Null when they are; else what is not.</summary>
+    private string? NotWhole(Domain.Domain domain, string eventName, string fieldName, string stateField)
+    {
+        var own = domain.Commands.SelectMany(c => c.Events).Select(e => e.Name).ToHashSet();
+        foreach (var (id, ev) in _document.Events ?? new Dictionary<string, EventDef>())
+        {
+            var name = EventTypeName(id);
+            if (!own.Contains(name)) continue;
+            foreach (var field in ev.Fields ?? [])
+            {
+                var counted = Names.SanitizeName(field.Name);
+                if ((counted == stateField || (name == eventName && counted == fieldName)) && field.Type is not ("integer" or "long"))
+                    return $"\"{field.Name}\" of event \"{id}\" is {field.Type}";
+            }
+        }
+        return null;
+    }
 
     /// <summary>Every field a refusal names must exist and be comparable the way the rule
     /// compares it, or the document is refused: a rule the generated decider silently skipped
@@ -1062,6 +1091,8 @@ public sealed partial class DocumentMapper
                             var target = command.Events.First(e => e.Name == eventName).Fields.First(f => f.Name == fieldName);
                             if (source.Pii)
                                 _report.Error($"{owner}: {where} copies pii field \"{copy.Field}\"; a model never holds personal data");
+                            else if (copy.Add != 0 && NotWhole(domain, eventName, fieldName, copy.Field) is { } notWhole)
+                                _report.Error($"{owner}: {where} counts from \"{copy.Field}\", but {notWhole}; a count is integer or long");
                             else if (source.Type != target.Type)
                                 _report.Error($"{owner}: {where} copies \"{copy.Field}\" ({source.Type}) into a {target.Type} field");
                         }

@@ -10,7 +10,7 @@
     "eventModelingSchemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "default": "6.7.1"
+      "default": "6.8.0"
     },
     "id": { "$ref": "#/$defs/id" },
     "name": { "type": "string", "minLength": 1 },
@@ -1237,19 +1237,24 @@
     },
 
     "outcomeValue": {
-      "description": "6.4.0: what an alternative's set puts in an event field: a literal, or the value of a field of the aggregate's own state as folded before the command ({\"state\": name}) or of the command ({\"command\": name}), so an event can carry what the aggregate already holds, or a command field under another name. A state field no event has set leaves the event field unset. Copies only: no expressions.",
+      "description": "6.4.0: what an alternative's set puts in an event field: a literal, or the value of a field of the aggregate's own state as folded before the command ({\"state\": name}) or of the command ({\"command\": name}), so an event can carry what the aggregate already holds, or a command field under another name. A state field no event has set leaves the event field unset. 6.8.0: a number the state keeps may be copied so many more ({\"state\": name, \"plus\": 1}) or so many fewer ({\"state\": name, \"minus\": 1}): a whole amount written in the document, never a field. There, and only there, a state field no event has set counts as 0, so the event field is always given; a condition still reads it as unset. Each value is worked out from the state before the command. Both fields are integer or long. No other arithmetic and no expressions.",
       "oneOf": [
         { "type": ["string", "number", "boolean"] },
         {
           "type": "object",
           "properties": {
             "state": { "type": "string", "minLength": 1 },
-            "command": { "type": "string", "minLength": 1 }
+            "plus": { "type": "integer", "minimum": 1, "description": "6.8.0: so many more." },
+            "minus": { "type": "integer", "minimum": 1, "description": "6.8.0: so many fewer. Nothing stops at 0 by itself: a rule that may not go below it refuses first." }
           },
-          "oneOf": [
-            { "required": ["state"], "not": { "required": ["command"] } },
-            { "required": ["command"], "not": { "required": ["state"] } }
-          ],
+          "required": ["state"],
+          "not": { "required": ["plus", "minus"] },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "command": { "type": "string", "minLength": 1 } },
+          "required": ["command"],
           "additionalProperties": false
         }
       ]

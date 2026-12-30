@@ -1,0 +1,501 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.8.0",
+  "id": "tickets",
+  "name": "Tickets",
+  "description": "6.8.0: a rule that counts. Each ticket bought is one more than the book had, and each used is one fewer. A number no event has set counts as 0 when it is counted from (first-bought); a condition still reads it as unset, so the rule against using a ticket nobody bought says both (never-bought, none-left).",
+  "swimlanes": [
+    {
+      "id": "desk",
+      "name": "Desk",
+      "kind": "team"
+    }
+  ],
+  "chapters": {
+    "main": {
+      "name": "Main",
+      "description": "A book is opened, tickets are bought into it, then used."
+    }
+  },
+  "events": {
+    "book-opened": {
+      "name": "Book Opened",
+      "swimlaneId": "desk",
+      "aggregate": "ticketBook",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ]
+    },
+    "ticket-bought": {
+      "name": "Ticket Bought",
+      "swimlaneId": "desk",
+      "aggregate": "ticketBook",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "description": "how many the book has now: one more than before"
+        }
+      ]
+    },
+    "ticket-used": {
+      "name": "Ticket Used",
+      "swimlaneId": "desk",
+      "aggregate": "ticketBook",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "description": "how many the book has now: one fewer than before"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "open-book": {
+      "name": "Open Book",
+      "aggregate": "ticketBook",
+      "reason": "Someone starts a book, with no ticket in it yet.",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "buy-ticket": {
+      "name": "Buy Ticket",
+      "aggregate": "ticketBook",
+      "reason": "Someone wants to travel.",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "use-ticket": {
+      "name": "Use Ticket",
+      "aggregate": "ticketBook",
+      "reason": "Someone travels.",
+      "fields": [
+        {
+          "name": "bookId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ],
+      "refuseWhen": [
+        {
+          "message": "this book has no tickets left",
+          "all": [
+            {
+              "state": "left",
+              "is": "notSet"
+            }
+          ]
+        },
+        {
+          "message": "this book has no tickets left",
+          "all": [
+            {
+              "state": "left",
+              "atMost": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "screens": {
+    "desk": {
+      "name": "Desk"
+    }
+  },
+  "slices": [
+    {
+      "id": "open-book-slice",
+      "name": "Open Book",
+      "pattern": "stateChange",
+      "swimlaneId": "desk",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "desk",
+      "commandId": "open-book",
+      "eventIds": [
+        "book-opened"
+      ],
+      "scenarios": [
+        {
+          "id": "opened",
+          "name": "A book opened says nothing of how many it has",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "open-book",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "book-opened",
+                "data": {
+                  "bookId": "b1"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "buy-ticket-slice",
+      "name": "Buy Ticket",
+      "pattern": "stateChange",
+      "swimlaneId": "desk",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "desk",
+      "commandId": "buy-ticket",
+      "eventIds": [
+        "ticket-bought"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "ticket-bought"
+          ],
+          "set": {
+            "ticket-bought": {
+              "left": {
+                "state": "left",
+                "plus": 1
+              }
+            }
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "first-bought",
+          "name": "The first ticket bought: a number never set counts as 0",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "buy-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "ticket-bought",
+                "data": {
+                  "bookId": "b1",
+                  "left": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "another-bought",
+          "name": "Another bought: one more",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 1
+              }
+            }
+          ],
+          "when": {
+            "commandId": "buy-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "ticket-bought",
+                "data": {
+                  "bookId": "b1",
+                  "left": 2
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "bought-after-all-used",
+          "name": "Bought when all were used",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 1
+              }
+            },
+            {
+              "eventId": "ticket-used",
+              "data": {
+                "bookId": "b1",
+                "left": 0
+              }
+            }
+          ],
+          "when": {
+            "commandId": "buy-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "ticket-bought",
+                "data": {
+                  "bookId": "b1",
+                  "left": 1
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "use-ticket-slice",
+      "name": "Use Ticket",
+      "pattern": "stateChange",
+      "swimlaneId": "desk",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "desk",
+      "commandId": "use-ticket",
+      "eventIds": [
+        "ticket-used"
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "ticket-used"
+          ],
+          "set": {
+            "ticket-used": {
+              "left": {
+                "state": "left",
+                "minus": 1
+              }
+            }
+          }
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "one-used",
+          "name": "One used of two: one fewer",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 1
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 2
+              }
+            }
+          ],
+          "when": {
+            "commandId": "use-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "ticket-used",
+                "data": {
+                  "bookId": "b1",
+                  "left": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "last-used",
+          "name": "The last one used: none left, which is a number and not unset",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 1
+              }
+            }
+          ],
+          "when": {
+            "commandId": "use-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "ticket-used",
+                "data": {
+                  "bookId": "b1",
+                  "left": 0
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "none-left",
+          "name": "None left: refused",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            },
+            {
+              "eventId": "ticket-bought",
+              "data": {
+                "bookId": "b1",
+                "left": 1
+              }
+            },
+            {
+              "eventId": "ticket-used",
+              "data": {
+                "bookId": "b1",
+                "left": 0
+              }
+            }
+          ],
+          "when": {
+            "commandId": "use-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "error": {
+              "message": "this book has no tickets left"
+            }
+          }
+        },
+        {
+          "id": "never-bought",
+          "name": "Never bought: refused, for a condition does not read unset as 0",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "book-opened",
+              "data": {
+                "bookId": "b1"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "use-ticket",
+            "data": {
+              "bookId": "b1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "error": {
+              "message": "this book has no tickets left"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -151,8 +151,10 @@ public sealed record Refusal(string Message, IReadOnlyList<RefusalCondition> All
 
 /// <summary>Schema 6.4.0: a <c>set</c> value that copies <c>Field</c> (sanitized) of the aggregate's
 /// state as folded before the command, or of the command, onto the outcome's event. A state field
-/// no event has set copies as null. Copies only: no expressions.</summary>
-public sealed record SetCopy(RefusalSide Side, string Field);
+/// no event has set copies as null. <c>Add</c> counts (schema 6.8.0): so many more than the state's
+/// number, or, below zero, so many fewer; a state field no event has set counts as 0 there. Of the
+/// state only; no expressions.</summary>
+public sealed record SetCopy(RefusalSide Side, string Field, long Add = 0);
 
 /// <summary>One alternative of a command's outcomes: the events it emits together, in order.
 /// <c>When</c> holds when any of its groups does, and a group when all its conditions do (they

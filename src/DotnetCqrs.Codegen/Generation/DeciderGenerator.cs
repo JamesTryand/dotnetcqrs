@@ -324,6 +324,8 @@ internal static class DeciderGenerator
     /// before the command, or of the command's field, read as the event field's type.</summary>
     private static string SetValue(object? value, string fieldType) => value switch
     {
+        // schema 6.8.0: counted from the state's number; one no event has set counts as 0
+        Domain.SetCopy { Add: not 0 } count => $"(state.{GenerationSupport.ExportName(count.Field)} ?? 0d) {(count.Add < 0 ? "-" : "+")} {Math.Abs(count.Add).ToString(System.Globalization.CultureInfo.InvariantCulture)}d",
         Domain.SetCopy { Side: Domain.RefusalSide.State } copy => $"state.{GenerationSupport.ExportName(copy.Field)}",
         Domain.SetCopy copy => $"CommandCopy<{GenerationSupport.CSharpType(fieldType)}?>(cmd.Payload, {StringLiteral(copy.Field)})",
         _ => SetLiteral(value, fieldType),
