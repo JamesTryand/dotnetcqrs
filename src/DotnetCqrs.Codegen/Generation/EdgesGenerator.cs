@@ -37,6 +37,40 @@ public static partial class EdgesGenerator
         return says;
     }
 
+    /// <summary>What <paramref name="edges"/> listens to that <paramref name="was"/>, the tables' file as it stands before it is
+    /// written over, did not. A receiver has passed by every message no link of its own named, so for a link made later it
+    /// hears only those that come after. Nothing for a first file, nor for a system it did not listen to, whose messages it
+    /// reads from the beginning, nor for a newer version, whose messages are held until it is named.</summary>
+    public static IReadOnlyList<string> NewlyHeard(string was, SystemEdges edges)
+    {
+        var had = EdgeInLines().Matches(was).Select(m => (System: m.Groups[1].Value, Event: m.Groups[2].Value, Aggregate: m.Groups[3].Value,
+            Command: m.Groups[4].Value, Fields: EdgeInField().Matches(m.Groups[5].Value).Select(f => f.Groups[1].Value).ToList())).ToList();
+        var says = new List<string>();
+        foreach (var e in edges.In)
+        {
+            if (!had.Any(h => h.System == e.FromSystem)) continue;
+            var heard = had.Where(h => h.System == e.FromSystem && h.Event == e.FromEvent).ToList();
+            var same = heard.Where(h => h.Aggregate == e.Aggregate && h.Command == e.Command).ToList();
+            if (heard.Count == 0)
+                says.Add($"\"{e.FromEvent}\" from {e.FromSystem} is heard from now on: a program that has already run passed by the ones sent before");
+            else if (same.Count == 0)
+                says.Add($"\"{e.FromEvent}\" from {e.FromSystem} sends {e.Command} from now on: the ones heard before did not");
+            else
+            {
+                var more = e.Fields.Keys.Concat(e.Derived?.Keys ?? []).Except(same.SelectMany(h => h.Fields)).Order(StringComparer.Ordinal).ToList();
+                if (more.Count > 0)
+                    says.Add($"{e.Command} takes {string.Join(", ", more)} from \"{e.FromEvent}\" from now on: the ones heard before went without");
+            }
+        }
+        return says;
+    }
+
+    [GeneratedRegex("""^        new\("[^"]*", "([^"]*)", "([^"]*)", \d+, "([^"]*)", "([^"]*)", "[^"]*",\r?\n([^\r\n]*)""", RegexOptions.Multiline)]
+    private static partial Regex EdgeInLines();
+
+    [GeneratedRegex("""\["([^"]*)"\] = """)]
+    private static partial Regex EdgeInField();
+
     [GeneratedRegex("""^        new\("[^"]*", "[^"]*", "([^"]*)", (\d+), \[([^\]]*)\]\),\r?$""", RegexOptions.Multiline)]
     private static partial Regex EdgeOutLine();
 

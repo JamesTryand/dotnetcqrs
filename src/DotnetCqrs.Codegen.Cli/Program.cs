@@ -292,7 +292,8 @@ catch (Exception ex)
 static void WriteEdges(string output, SystemEdges edges)
 {
     var path = Path.Combine(output, EdgesGenerator.FileName);
-    foreach (var says in EdgesGenerator.NewlyPublished(File.Exists(path) ? File.ReadAllText(path) : "", edges))
+    var was = File.Exists(path) ? File.ReadAllText(path) : "";
+    foreach (var says in EdgesGenerator.NewlyPublished(was, edges).Concat(EdgesGenerator.NewlyHeard(was, edges)))
         Console.WriteLine($"warning: {says}");
     File.WriteAllText(path, EdgesGenerator.Generate(edges).Source);
 }
