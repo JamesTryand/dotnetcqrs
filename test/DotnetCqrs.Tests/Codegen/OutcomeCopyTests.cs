@@ -75,7 +75,7 @@ public class OutcomeCopyTests
 
         Assert.True(success, output);
         Assert.Contains("p1 ParcelShipped {\"parcelId\":\"p1\",\"label\":\"fragile\",\"shippedBy\":\"c9\",\"status\":\"shipped\"}", output);
-        Assert.Contains("p2 ParcelShipped {\"parcelId\":\"p2\",\"label\":null,\"shippedBy\":null,\"status\":\"shipped\"}", output);
+        Assert.Contains("p2 ParcelShipped {\"parcelId\":\"p2\",\"status\":\"shipped\"}", output);
     }
 
     [Theory]

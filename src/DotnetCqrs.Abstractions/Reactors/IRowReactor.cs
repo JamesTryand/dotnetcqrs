@@ -78,7 +78,7 @@ public sealed class ForEachRows
             foreach (var name in FromRow)
                 if (Value(row, name) is { } value) payload[name] = value;
             foreach (var name in FromEvent)
-                if (Value(trigger, name) is { } value) payload[name] = value;
+                if (trigger.TryGetValue(name, out var said)) payload[name] = said; // null too: it clears (schema 6.9.0)
             // not a string: no target, which ReactorConsumer drops and logs
             var id = Value(row, IdField) is { ValueKind: JsonValueKind.String } target ? target.GetString()! : "";
             reactions.Add(new Reaction(Aggregate, id, new Command(Command, JsonSerializer.Serialize(payload))));

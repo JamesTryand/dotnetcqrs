@@ -224,7 +224,7 @@ before the command, on the event, and `{"command": "carrier"}` puts the
 command's `carrier` there under the event's own name for it. The generated
 decider copies it; the mapper refuses a copy of a field that does not exist,
 of another type than the event field (a `number` is not a `decimal`), or of
-personal data at either end. A state field no event has set copies as null.
+personal data at either end. A state field with no value is left out of the event.
 
 It can also count (schema 6.8.0): `{"state": "left", "plus": 1}` puts one more
 than the aggregate's `left` on the event, and `"minus": 1` one fewer, by any
@@ -232,6 +232,16 @@ whole amount written in the document. There a state field no event has set
 counts as 0, while a condition still reads it as unset. Nothing stops at 0: a
 rule that may not go below it refuses first. Both fields are `integer` or
 `long`. Anything else computed is still yours.
+
+A field an event leaves out stays as it was, in the state and in every read
+model; one it names as `null` is cleared (schema 6.9.0, dotnetcqrs 0.69.0). So
+the generated decider leaves out of the event what the command left out, and
+writes `null` only for a field the command itself names as `null`. A form that
+sends only what changed is safe, and one that clears a field sends `null`. A
+repeated event's hook has to give every field, so a `null` from it is left out
+too, unless the command names that field as `null`. **Upgrading from before 0.69.0:** a field a command left out was recorded as
+`null` and cleared. If a screen relied on that to clear something, make it send
+`null`, then generate again. Events already recorded keep what they say.
 
 The same caveat applies to generated projections — a read-model column
 only gets populated if some event literally carries that JSON key. See

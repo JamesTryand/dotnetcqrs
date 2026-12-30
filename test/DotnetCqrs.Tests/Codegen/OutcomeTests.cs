@@ -204,7 +204,7 @@ public class OutcomeTests
 
         Assert.True(success, output);
         Assert.Contains("b1 BookingMade", output);
-        Assert.Contains("b1 BookingFlagged {\"bookingId\":null,\"reason\":\"long-hire\"}", output);
+        Assert.Contains("b1 BookingFlagged {\"reason\":\"long-hire\"}", output);
         Assert.Contains("b2 BookingMade", output);
         Assert.DoesNotContain("b2 BookingFlagged", output);
     }
@@ -253,7 +253,7 @@ public class OutcomeTests
         var (success, output) = await InMemoryProgram.RunAsync([.. files, hook], programCs);
 
         Assert.True(success, output);
-        Assert.Contains("r1 RefundFlagged {\"refundId\":null,\"reason\":\"over-threshold\"}", output);
+        Assert.Contains("r1 RefundFlagged {\"reason\":\"over-threshold\"}", output);
         Assert.Contains("r2 RefundRequested", output);
         Assert.DoesNotContain("r2 RefundFlagged", output);
     }

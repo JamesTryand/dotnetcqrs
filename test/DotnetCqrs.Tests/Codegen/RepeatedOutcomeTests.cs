@@ -158,8 +158,8 @@ public class RepeatedOutcomeTests
 
         Assert.True(success, output);
         Assert.Contains("g1 GrantRoundClosed", output);
-        Assert.Contains("g1 GrantAwarded {\"grantRoundId\":\"g1\",\"recipientId\":\"r1\",\"awardId\":\"g1:r1\",\"closingDate\":null,\"amount\":1200}", output);
-        Assert.Contains("g1 GrantAwarded {\"grantRoundId\":\"g1\",\"recipientId\":\"r2\",\"awardId\":\"g1:r2\",\"closingDate\":null,\"amount\":800}", output);
+        Assert.Contains("g1 GrantAwarded {\"grantRoundId\":\"g1\",\"recipientId\":\"r1\",\"awardId\":\"g1:r1\",\"amount\":1200}", output);
+        Assert.Contains("g1 GrantAwarded {\"grantRoundId\":\"g1\",\"recipientId\":\"r2\",\"awardId\":\"g1:r2\",\"amount\":800}", output);
         Assert.Contains("g2 GrantRoundClosed", output);
         Assert.DoesNotContain("g2 GrantAwarded", output);
     }

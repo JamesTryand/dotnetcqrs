@@ -1,0 +1,444 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jamestryand/eventmodelschema/main/schema/eventmodeling.schema.json",
+  "eventModelingSchemaVersion": "6.9.0",
+  "id": "stock",
+  "name": "Stock",
+  "description": "6.9.0: what an event leaves out. A field an event does not name stays as it was, in the state and in a list (left-out-stays, left-out-stays-listed). A field an event names as null is cleared (null-clears), and a command clears one by naming it as null.",
+  "swimlanes": [
+    {
+      "id": "store",
+      "name": "Store",
+      "kind": "team"
+    }
+  ],
+  "chapters": {
+    "main": {
+      "name": "Main",
+      "description": "An item is listed, changed, and taken from the shelf."
+    }
+  },
+  "events": {
+    "item-listed": {
+      "name": "Item Listed",
+      "swimlaneId": "store",
+      "aggregate": "stockItem",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "shelf",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    "item-changed": {
+      "name": "Item Changed",
+      "swimlaneId": "store",
+      "aggregate": "stockItem",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "shelf",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    "item-taken": {
+      "name": "Item Taken",
+      "swimlaneId": "store",
+      "aggregate": "stockItem",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer"
+        }
+      ]
+    }
+  },
+  "commands": {
+    "list-item": {
+      "name": "List Item",
+      "aggregate": "stockItem",
+      "reason": "Something is for sale.",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "shelf",
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "change-item": {
+      "name": "Change Item",
+      "aggregate": "stockItem",
+      "reason": "It was counted again, or moved. What is not said stays; null clears it.",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "shelf",
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ]
+    },
+    "take-item": {
+      "name": "Take Item",
+      "aggregate": "stockItem",
+      "reason": "Someone buys one.",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        }
+      ],
+      "requiredRole": [
+        "clerk"
+      ],
+      "refuseWhen": [
+        {
+          "message": "nobody has counted this item",
+          "all": [
+            {
+              "state": "left",
+              "is": "notSet"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "readModels": {
+    "stock": {
+      "name": "Stock",
+      "question": "How many are left of each item, and where?",
+      "builtFromEventIds": [
+        "item-listed",
+        "item-changed",
+        "item-taken"
+      ],
+      "requiredRole": "clerk",
+      "fields": [
+        {
+          "name": "itemId",
+          "type": "string",
+          "idAttribute": true
+        },
+        {
+          "name": "left",
+          "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "shelf",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    }
+  },
+  "screens": {
+    "store": {
+      "name": "Store"
+    }
+  },
+  "slices": [
+    {
+      "id": "list-item-slice",
+      "name": "List Item",
+      "pattern": "stateChange",
+      "swimlaneId": "store",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "store",
+      "commandId": "list-item",
+      "eventIds": [
+        "item-listed"
+      ],
+      "scenarios": [
+        {
+          "id": "listed",
+          "name": "An item listed",
+          "kind": "stateChange",
+          "given": [],
+          "when": {
+            "commandId": "list-item",
+            "data": {
+              "itemId": "i1",
+              "left": 3,
+              "shelf": "A"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "item-listed",
+                "data": {
+                  "itemId": "i1",
+                  "left": 3,
+                  "shelf": "A"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-item-slice",
+      "name": "Change Item",
+      "pattern": "stateChange",
+      "swimlaneId": "store",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "store",
+      "commandId": "change-item",
+      "eventIds": [
+        "item-changed"
+      ],
+      "scenarios": [
+        {
+          "id": "moved",
+          "name": "Moved: the event says nothing of how many",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "item-listed",
+              "data": {
+                "itemId": "i1",
+                "left": 3,
+                "shelf": "A"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "change-item",
+            "data": {
+              "itemId": "i1",
+              "shelf": "B"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "item-changed",
+                "data": {
+                  "itemId": "i1",
+                  "shelf": "B",
+                  "left": null
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "take-item-slice",
+      "name": "Take Item",
+      "pattern": "stateChange",
+      "swimlaneId": "store",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "store",
+      "commandId": "take-item",
+      "eventIds": [
+        "item-taken"
+      ],
+      "scenarios": [
+        {
+          "id": "left-out-stays",
+          "name": "A number an event leaves out stays as it was",
+          "kind": "stateChange",
+          "given": [
+            {
+              "eventId": "item-listed",
+              "data": {
+                "itemId": "i1",
+                "left": 3,
+                "shelf": "A"
+              }
+            },
+            {
+              "eventId": "item-changed",
+              "data": {
+                "itemId": "i1",
+                "shelf": "B"
+              }
+            }
+          ],
+          "when": {
+            "commandId": "take-item",
+            "data": {
+              "itemId": "i1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "events": [
+              {
+                "eventId": "item-taken",
+                "data": {
+                  "itemId": "i1",
+                  "left": 2
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "null-clears",
+          "name": "A number an event names as null is cleared",
+          "kind": "error",
+          "given": [
+            {
+              "eventId": "item-listed",
+              "data": {
+                "itemId": "i1",
+                "left": 3,
+                "shelf": "A"
+              }
+            },
+            {
+              "eventId": "item-changed",
+              "data": {
+                "itemId": "i1",
+                "left": null
+              }
+            }
+          ],
+          "when": {
+            "commandId": "take-item",
+            "data": {
+              "itemId": "i1"
+            },
+            "role": "clerk"
+          },
+          "then": {
+            "error": {
+              "message": "nobody has counted this item"
+            }
+          }
+        }
+      ],
+      "outcomes": [
+        {
+          "eventIds": [
+            "item-taken"
+          ],
+          "set": {
+            "item-taken": {
+              "left": {
+                "state": "left",
+                "minus": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "stock-slice",
+      "name": "See Stock",
+      "pattern": "stateView",
+      "swimlaneId": "store",
+      "chapterId": "main",
+      "status": "planned",
+      "screenId": "store",
+      "readModelId": "stock",
+      "scenarios": [
+        {
+          "id": "left-out-stays-listed",
+          "name": "What an event leaves out stays in the list",
+          "kind": "stateView",
+          "given": [
+            {
+              "eventId": "item-listed",
+              "data": {
+                "itemId": "i1",
+                "left": 3,
+                "shelf": "A"
+              }
+            },
+            {
+              "eventId": "item-changed",
+              "data": {
+                "itemId": "i1",
+                "shelf": "B"
+              }
+            }
+          ],
+          "when": {
+            "readModelId": "stock",
+            "caller": {
+              "subjectId": "c1",
+              "role": "clerk"
+            }
+          },
+          "then": {
+            "result": {
+              "stock": [
+                {
+                  "itemId": "i1",
+                  "left": 3,
+                  "shelf": "B"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

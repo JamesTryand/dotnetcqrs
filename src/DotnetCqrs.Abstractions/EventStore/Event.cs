@@ -8,6 +8,11 @@ namespace DotnetCqrs.EventStore;
 /// A store never sees a non-null <see cref="Payload"/>: the registry materialises it.</summary>
 public sealed record NewEvent(string Type, string Data, string Metadata = "{}", object? Payload = null)
 {
+    /// <summary>The fields of <see cref="Payload"/> the command cleared, by name (<see cref="EventData.Cleared"/>): written as
+    /// null, while every other unset field is left out of the event. Null, as by default: every unset field is written as
+    /// null.</summary>
+    public IReadOnlyCollection<string>? Cleared { get; init; }
+
     /// <summary>A typed event whose JSON the registry produces at append time.</summary>
     public static NewEvent Of(string type, object payload, string metadata = "{}") =>
         new(type, "", metadata, payload);

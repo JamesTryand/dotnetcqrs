@@ -200,9 +200,9 @@ internal static class ProjectionGenerator
                     break;
                 case Domain.SumDerivation sum:
                     if (sum.AddOnEvents.Count > 0)
-                        EmitRollup(b, column, sum.RowKeyField, sum.AddOnEvents, $"rollupData[\"{sum.AmountField}\"].GetDecimal()");
+                        EmitRollup(b, column, sum.RowKeyField, sum.AddOnEvents, $"Amount(rollupData, \"{sum.AmountField}\")");
                     if (sum.SubtractOnEvents.Count > 0)
-                        EmitRollup(b, column, sum.RowKeyField, sum.SubtractOnEvents, $"-rollupData[\"{sum.AmountField}\"].GetDecimal()");
+                        EmitRollup(b, column, sum.RowKeyField, sum.SubtractOnEvents, $"-Amount(rollupData, \"{sum.AmountField}\")");
                     break;
             }
         }
@@ -226,10 +226,10 @@ internal static class ProjectionGenerator
                     case Domain.SumDerivation sum:
                         if (sum.AddOnEvents.Count > 0)
                             EmitGroupByFold(b, column, groupBy.GroupByField, sum.RowKeyField, subColumn, sum.AddOnEvents,
-                                $"groupByData[\"{sum.AmountField}\"].GetDecimal()");
+                                $"Amount(groupByData, \"{sum.AmountField}\")");
                         if (sum.SubtractOnEvents.Count > 0)
                             EmitGroupByFold(b, column, groupBy.GroupByField, sum.RowKeyField, subColumn, sum.SubtractOnEvents,
-                                $"-groupByData[\"{sum.AmountField}\"].GetDecimal()");
+                                $"-Amount(groupByData, \"{sum.AmountField}\")");
                         break;
                     // Domain.ToggleDerivation/null: DocumentMapper never produces a groupBy
                     // subfield with either -- a toggle is rejected at mapping time (see its
@@ -317,7 +317,8 @@ internal static class ProjectionGenerator
             // revealed (or not) at query time. DocumentMapper.CheckReadModelPii guarantees
             // a non-pii column never receives an envelope.
             var accessor = field.Pii ? $"{valueVar}.GetRawText()" : JsonElementAccessor(field.Type, valueVar);
-            b.AppendLine($"            update.AddParam(\"@{field.Name}\", {accessor});");
+            // schema 6.9.0: a field the event names as null is cleared
+            b.AppendLine($"            update.AddParam(\"@{field.Name}\", {valueVar}.ValueKind == JsonValueKind.Null ? null : {accessor});");
             // A match filter's shadow column follows its field in the same UPDATE, so the
             // two can never disagree. DocumentMapper only allows match on a plain text field.
             foreach (var filter in GenerationSupport.ShadowMatchFilters(readModel).Where(f => f.Field == field.Name))
@@ -382,7 +383,7 @@ internal static class ProjectionGenerator
         b.AppendLine("        {");
         b.AppendLine("            var groupByData = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(ev.Data) ?? [];");
         b.AppendLine($"            var groupByKey = groupByData[\"{rowKeyField}\"].GetString()!;");
-        b.AppendLine($"            await ContributeAsync(ev, \"{column}.{subColumn}\", groupByKey, groupByData[\"{groupByField}\"].GetString()!, {amountExpression}, ct);");
+        b.AppendLine($"            await ContributeAsync(ev, \"{column}.{subColumn}\", groupByKey, Group(groupByData, \"{groupByField}\"), {amountExpression}, ct);");
         b.AppendLine("            await RecomputeAsync(groupByKey, ct);");
         b.AppendLine("        }");
     }
@@ -395,6 +396,13 @@ internal static class ProjectionGenerator
     private static void EmitRollupHelpers(StringBuilder b, string table, string keyColumn, string contributions,
         IReadOnlyList<Domain.Field> rollupColumns, IReadOnlyList<Domain.Field> groupByColumns)
     {
+        b.AppendLine();
+        // schema 6.9.0: an event may leave out what a roll-up reads: no amount adds nothing, no group is the group of none
+        b.AppendLine("    private static decimal Amount(Dictionary<string, JsonElement> data, string field) =>");
+        b.AppendLine("        data.TryGetValue(field, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDecimal() : 0m;");
+        b.AppendLine();
+        b.AppendLine("    private static string? Group(Dictionary<string, JsonElement> data, string field) =>");
+        b.AppendLine("        data.TryGetValue(field, out var value) ? value.GetString() : null;");
         b.AppendLine();
         b.AppendLine("    private async Task ContributeAsync(Event ev, string column, string rowKey, string? groupKey, decimal amount, CancellationToken ct)");
         b.AppendLine("    {");

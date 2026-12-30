@@ -115,6 +115,11 @@ public class RollupIdempotenceTests
         await ApplyAsync(Ledger("LedgerOpened"));
         await ApplyAsync(Entry("EntryPosted", "d", "10", "food"));
         await ShowAsync("reopened");
+        position++;
+        await ApplyAsync(new(position, $"e{position}", "entry", "e", position, "EntryPosted", """{"entryId":"e","ledgerId":"l1"}""", "{}", "2026-10-14T00:00:00Z"));
+        position++;
+        await ApplyAsync(new(position, $"e{position}", "entry", "f", position, "EntryPosted", """{"entryId":"f","ledgerId":"l1","amount":null,"category":null}""", "{}", "2026-10-14T00:00:00Z"));
+        await ShowAsync("unsaid");
         return 0;
         """";
 
@@ -133,5 +138,7 @@ public class RollupIdempotenceTests
         Assert.Contains("""opened entries=1 total=412.35 byCategory=[{"category":"travel","count":1,"amount":412.35}]""", output);
         Assert.Contains("""after entries=2 total=508.45 byCategory=[{"category":"travel","count":1,"amount":412.35},{"category":"food","count":1,"amount":96.1}]""", output);
         Assert.Contains("""reopened entries=1 total=10 byCategory=[{"category":"food","count":1,"amount":10}]""", output);
+        // schema 6.9.0: an entry that leaves out its amount and category, or names them as null, stops nothing
+        Assert.Contains("""unsaid entries=3 total=10 byCategory=[{"category":"food","count":1,"amount":10},{"category":null,"count":2,"amount":0}]""", output);
     }
 }

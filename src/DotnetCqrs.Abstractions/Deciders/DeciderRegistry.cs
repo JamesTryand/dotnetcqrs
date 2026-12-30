@@ -128,7 +128,7 @@ public sealed class DeciderRegistry(IEventStore store)
             newEvents = await decider.Protector.ProtectAsync(aggregateId, newEvents, ct);
 
         var withMeta = newEvents
-            .Select(ne => ne with { Data = Materialize(ne), Payload = null, Metadata = MergeMeta(ne.Metadata, resolvedMeta) })
+            .Select(ne => ne with { Data = Materialize(ne), Payload = null, Cleared = null, Metadata = MergeMeta(ne.Metadata, resolvedMeta) })
             .ToList();
 
         if (opens)
@@ -317,7 +317,9 @@ public sealed class DeciderRegistry(IEventStore store)
     }
 
     private string Materialize(NewEvent ne) =>
-        ne.Payload is null ? ne.Data : JsonSerializer.Serialize(ne.Payload, ne.Payload.GetType(), PayloadSerializerOptions);
+        ne.Payload is null ? ne.Data
+        : ne.Cleared is not null ? EventData.Write(ne.Payload, ne.Cleared, PayloadSerializerOptions)
+        : JsonSerializer.Serialize(ne.Payload, ne.Payload.GetType(), PayloadSerializerOptions);
 
     /// <summary>True when an event in <paramref name="stream"/> was appended by the command
     /// <paramref name="commandId"/> (its metadata's <c>commandId</c>).</summary>

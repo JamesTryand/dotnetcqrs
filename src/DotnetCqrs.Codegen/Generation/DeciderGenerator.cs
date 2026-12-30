@@ -143,11 +143,11 @@ internal static class DeciderGenerator
                 {
                     // Typed payload, serialised by the registry after PiiProtector has
                     // encrypted the fresh values -- Decide itself never touches ciphertext.
-                    b.AppendLine($"                    return [NewEvent.Of({aggregate}Events.{chosen.Name}, payload)];");
+                    b.AppendLine($"                    return [NewEvent.Of({aggregate}Events.{chosen.Name}, payload) with {{ Cleared = EventData.Cleared(cmd.Payload) }}];");
                 }
                 else
                 {
-                    b.AppendLine($"                    return [new NewEvent({aggregate}Events.{chosen.Name}, JsonSerializer.Serialize(payload, JsonOptions))];");
+                    b.AppendLine($"                    return [new NewEvent({aggregate}Events.{chosen.Name}, EventData.Write(payload, EventData.Cleared(cmd.Payload), JsonOptions))];");
                 }
             }
             b.AppendLine("                }");
@@ -182,7 +182,9 @@ internal static class DeciderGenerator
                 var payloadType = GenerationSupport.ExportName(eventName) + "Payload";
                 b.AppendLine("                {");
                 b.AppendLine($"                    var data = JsonSerializer.Deserialize<{payloadType}>(ev.Data, JsonOptions)!;");
-                var withFields = string.Join(", ", eventFields.Select(f => $"{GenerationSupport.ExportName(f.Name)} = data.{GenerationSupport.ExportName(f.Name)}"));
+                // schema 6.9.0: a field the event leaves out stays as it was; one it names as null is cleared
+                var withFields = string.Join(", ", eventFields.Select(f => (Name: GenerationSupport.ExportName(f.Name), Json: StringLiteral(f.Name)))
+                    .Select(f => $"{f.Name} = data.{f.Name} ?? EventData.Kept(ev.Data, {f.Json}, state.{f.Name})"));
                 b.AppendLine($"                    return state with {{ Exists = {existsLiteral}, {withFields} }};");
                 b.AppendLine("                }");
             }
@@ -301,19 +303,25 @@ internal static class DeciderGenerator
         var payload = $"JsonSerializer.Deserialize<{GenerationSupport.ExportName(@event.Name)}Payload>(cmd.Payload, JsonOptions)!";
         if (set is { Count: > 0 })
             payload = $"({payload} with {{ {string.Join(", ", set.Select(v => $"{GenerationSupport.ExportName(v.Key)} = {SetValue(v.Value, @event.Fields.First(f => f.Name == v.Key).Type)}"))} }})";
+        // schema 6.9.0: only the command can clear a field, under its own name or as the field a copy reads
+        var filled = string.Concat((set ?? new Dictionary<string, object?>()).Select(v =>
+            $", ({StringLiteral(v.Key)}, {(v.Value is Domain.SetCopy { Side: Domain.RefusalSide.Command } copy ? StringLiteral(copy.Field) : "null")})"));
+        var cleared = $"EventData.Cleared(cmd.Payload{filled})";
         return @event.Fields.Any(f => f.Pii)
-            ? $"NewEvent.Of({type}, {payload})"
-            : $"new NewEvent({type}, JsonSerializer.Serialize({payload}, JsonOptions))";
+            ? $"NewEvent.Of({type}, {payload}) with {{ Cleared = {cleared} }}"
+            : $"new NewEvent({type}, EventData.Write({payload}, {cleared}, JsonOptions))";
     }
 
     /// <summary>Schema 3.13.0: a repeated event, spread in its place: one per item the hook
-    /// <see cref="AppendOutcomeHooks"/> declares returns, zero included.</summary>
+    /// <see cref="AppendOutcomeHooks"/> declares returns, zero included. An
+    /// item's unset field is left out unless the command names it as null (schema 6.9.0): a hook has to give every field, so
+    /// its null alone does not say "clear".</summary>
     private static string RepeatedEvents(string aggregate, Domain.Command command, int index, Domain.Event @event)
     {
         var type = $"{aggregate}Events.{@event.Name}";
         var item = @event.Fields.Any(f => f.Pii)
-            ? $"NewEvent.Of({type}, item)"
-            : $"new NewEvent({type}, JsonSerializer.Serialize(item, JsonOptions))";
+            ? $"NewEvent.Of({type}, item) with {{ Cleared = EventData.Cleared(cmd.Payload) }}"
+            : $"new NewEvent({type}, EventData.Write(item, EventData.Cleared(cmd.Payload), JsonOptions))";
         return $".. {RepeatedHookName(command, index, @event.Name)}(state, cmd).Select(item => {item})";
     }
 
