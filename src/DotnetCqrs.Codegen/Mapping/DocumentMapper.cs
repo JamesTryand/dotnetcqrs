@@ -81,6 +81,7 @@ public sealed partial class DocumentMapper
         MapForEachRows();
         WarnRowsUnderAnothersId();
         WarnAutomationOnlyStarts();
+        WarnRefusedBeforeItsWords();
         CheckRefusals();
         if (_report.HasErrors) throw new DocumentMappingException(_report);
 

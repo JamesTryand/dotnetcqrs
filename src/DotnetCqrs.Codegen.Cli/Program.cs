@@ -233,7 +233,7 @@ try
             written++;
             if (systemEdges is not null)
             {
-                File.WriteAllText(Path.Combine(output!, EdgesGenerator.FileName), EdgesGenerator.Generate(systemEdges).Source);
+                WriteEdges(output!, systemEdges);
                 written++;
             }
 
@@ -252,7 +252,7 @@ try
             }
         if (systemEdges is not null)
         {
-            File.WriteAllText(Path.Combine(output!, EdgesGenerator.FileName), EdgesGenerator.Generate(systemEdges).Source);
+            WriteEdges(output!, systemEdges);
             written++;
         }
 
@@ -287,4 +287,12 @@ catch (Exception ex)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
+}
+
+static void WriteEdges(string output, SystemEdges edges)
+{
+    var path = Path.Combine(output, EdgesGenerator.FileName);
+    foreach (var says in EdgesGenerator.NewlyPublished(File.Exists(path) ? File.ReadAllText(path) : "", edges))
+        Console.WriteLine($"warning: {says}");
+    File.WriteAllText(path, EdgesGenerator.Generate(edges).Source);
 }

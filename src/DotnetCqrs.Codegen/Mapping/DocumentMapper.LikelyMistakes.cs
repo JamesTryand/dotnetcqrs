@@ -1,10 +1,11 @@
+using System.Text.Json;
 using DotnetCqrs.Codegen.Model;
 
 namespace DotnetCqrs.Codegen.Mapping;
 
-/// <summary>Two mistakes a document can hold while every scenario in it passes. Each is visible in the
+/// <summary>Mistakes a document can hold while every scenario in it passes. Each is visible in the
 /// document alone, and each is only a warning: the same shape is sometimes meant, and a scenario showing
-/// the case settles it. pocketcqrs reports the same two.</summary>
+/// the case settles it. pocketcqrs reports the same.</summary>
 public sealed partial class DocumentMapper
 {
     /// <summary>A read model with no rowKeyField keeps each row under the id of the stream the event is on.
@@ -57,6 +58,34 @@ public sealed partial class DocumentMapper
                     $"names in \"{slice.TargetIdField}\"; {string.Join(", ", others)} can start it first, and then this is refused as already " +
                     "there and nothing shows it. If it can be there already, add a scenario that begins with it: what it records, or that it is refused");
         }
+    }
+
+    /// <summary>A scenario shows a refusal for a request the gateway refuses before it is decided (the generated
+    /// <c>CommandRequests</c>), so a caller from outside reads the gateway's words and not the scenario's. Only for
+    /// what comes from outside: what the host or another system sends is not checked. Who may send the command is asked
+    /// first, so that refusal is as it shows.</summary>
+    private void WarnRefusedBeforeItsWords()
+    {
+        var refused = new SortedDictionary<string, (List<string> Missing, List<string> Scenarios)>(StringComparer.Ordinal);
+        foreach (var slice in _document.Slices.OfType<StateChangeSlice>().Where(s => s.ScreenId is not null || s.IngressId is not null))
+            foreach (var scenario in slice.Scenarios.OfType<ErrorScenario>())
+            {
+                if (scenario.When.CommandId != slice.CommandId || scenario.When.Data is not { ValueKind: JsonValueKind.Object } says) continue;
+                if (scenario.Then.Error.Message is var message && (message == "not authorized" ||
+                    message == _document.Commands?.GetValueOrDefault(slice.CommandId)?.Scope?.Message)) continue;
+                var missing = (_document.Commands?.GetValueOrDefault(slice.CommandId)?.Fields ?? [])
+                    .Where(f => f.Optional != true && !LeftOut(slice.CommandId, f.Name))
+                    .Where(f => !says.TryGetProperty(f.Name, out var v) || v.ValueKind == JsonValueKind.Null)
+                    .Select(f => $"\"{f.Name}\"").ToList();
+                if (missing.Count == 0) continue;
+                if (!refused.TryGetValue(slice.CommandId, out var all)) refused[slice.CommandId] = all = ([], []);
+                all.Missing.AddRange(missing.Except(all.Missing));
+                all.Scenarios.Add(scenario.Id);
+            }
+        foreach (var (id, (missing, scenarios)) in refused)
+            _report.Warn($"command \"{id}\" sent from outside without {string.Join(", ", missing)} is refused before it is decided (400, " +
+                $"\"the command is missing ...\"), so a caller does not read the words shown in {string.Join(", ", scenarios)}. If those " +
+                "words are for a request without it, mark the field optional; if not, give the scenario the field");
     }
 
     private static string? IdField(IReadOnlyList<Field>? fields) => fields?.FirstOrDefault(f => f.IdAttribute == true)?.Name;

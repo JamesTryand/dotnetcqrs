@@ -75,4 +75,39 @@ public class LikelyMistakesTests
         Assert.NotEqual(fresh, own);
         Assert.Empty(Warnings(own, "already there"));
     }
+
+    /// <summary>A refusal shown for a request the gateway refuses before it is decided is reported: a caller
+    /// from outside never reads the scenario's words.</summary>
+    [Fact]
+    public void A_refusal_the_gateway_makes_first_is_reported()
+    {
+        const string fields = """{"name":"Pay Order","aggregate":"order","fields":[{"name":"orderId","type":"string","idAttribute":true},{"name":"accountId","type":"string"}]}""";
+        IReadOnlyList<string> About(string data, Func<string, string>? change = null)
+        {
+            var doc = MarkAccount.Replace("GIVEN", "");
+            var with = doc.Replace("""{"id":"paid",""", """{"id":"no-account","name":"No account","kind":"error","given":[],"when":{"commandId":"pay-order","data":DATA},"then":{"error":{"message":"say whose order it is"}}},"""
+                .Replace("DATA", data) + """{"id":"paid",""");
+            Assert.NotEqual(doc, with);
+            var changed = change is null ? with : change(with);
+            if (change is not null) Assert.NotEqual(with, changed);
+            return Warnings(changed, "is refused before");
+        }
+
+        foreach (var data in new[] { """{"orderId":"o1"}""", """{"orderId":"o1","accountId":null}""" })
+        {
+            var warning = Assert.Single(About(data));
+            Assert.Contains("pay-order", warning);
+            Assert.Contains("\"accountId\"", warning);
+            Assert.Contains("no-account", warning);
+        }
+        // empty words are a value, for the command's own rules
+        Assert.Empty(About("""{"orderId":"o1","accountId":""}"""));
+        // the field may be left out
+        Assert.Empty(About("""{"orderId":"o1"}""", d => d.Replace(fields, fields.Replace("""{"name":"accountId","type":"string"}""", """{"name":"accountId","type":"string","optional":true}"""))));
+        // who may send it is asked first
+        Assert.Empty(About("""{"orderId":"o1"}""", d => d.Replace("say whose order it is", "not authorized")));
+        // sent by another system: no request from outside carries it
+        Assert.Empty(About("""{"orderId":"o1"}""", d => d.Replace("\"screenId\":\"sc\",\"commandId\":\"pay-order\"", "\"commandId\":\"pay-order\"")
+            .Replace("""{"name":"Pay Order",""", """{"name":"Pay Order","public":{"version":1},""")));
+    }
 }

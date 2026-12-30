@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using DotnetCqrs.Codegen.Mapping;
 
 namespace DotnetCqrs.Codegen.Generation;
@@ -8,9 +9,36 @@ namespace DotnetCqrs.Codegen.Generation;
 /// <c>.Out</c>), data only: <c>DotnetCqrs.Edges</c> is what they mean, so the tables carry no logic of their own and
 /// name no carrier. pocketcqrs writes the same tables as <c>EdgesIn</c>/<c>EdgesOut</c>.
 /// </summary>
-public static class EdgesGenerator
+public static partial class EdgesGenerator
 {
     public const string FileName = "Edges.g.cs";
+
+    /// <summary>What <paramref name="edges"/> publishes that <paramref name="was"/>, the tables' file as it stands before
+    /// it is written over, did not. A publisher goes on from where it got to, so what a program recorded or sent before is
+    /// not sent again for a link made later: whoever makes the link is told, to choose what to do about it. Nothing for a
+    /// first file (empty): its publisher starts at the beginning.</summary>
+    public static IReadOnlyList<string> NewlyPublished(string was, SystemEdges edges)
+    {
+        if (was.Length == 0) return [];
+        var had = EdgeOutLine().Matches(was).ToDictionary(m => m.Groups[1].Value, m => (Version: m.Groups[2].Value, Fields: m.Groups[3].Value.Split(", ")));
+        var says = new List<string>();
+        foreach (var o in edges.Out)
+        {
+            if (!had.TryGetValue(o.Event, out var before))
+            {
+                says.Add($"\"{o.Event}\" is published from now on: a program that has already run does not send the ones it recorded before");
+                continue;
+            }
+            if (o.Version.ToString() != before.Version)
+                says.Add($"\"{o.Event}\" is sent as version {o.Version} from now on: the ones already sent went as version {before.Version}");
+            var more = o.Fields.Where(f => !before.Fields.Contains(Lit(f))).ToList();
+            if (more.Count > 0) says.Add($"\"{o.Event}\" carries {string.Join(", ", more)} from now on: the ones already sent went without");
+        }
+        return says;
+    }
+
+    [GeneratedRegex("""^        new\("[^"]*", "[^"]*", "([^"]*)", (\d+), \[([^\]]*)\]\),\r?$""", RegexOptions.Multiline)]
+    private static partial Regex EdgeOutLine();
 
     public static GeneratedFile Generate(SystemEdges edges)
     {
